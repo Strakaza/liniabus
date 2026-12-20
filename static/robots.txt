@@ -3,9 +3,7 @@ Disallow: /api/
 Disallow: /download/
 
 User-agent: Yandex
-Disallow: /api/
-Disallow: /download/
-Crawl-delay: 2
+Disallow: /
 
 User-agent: Baiduspider
 Disallow: /api/

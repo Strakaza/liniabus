@@ -3,19 +3,6 @@
 
 <head>
     {% include 'seo_head.html' %}
-    <style>
-        .legal-content h2 {
-            margin-top: 30px;
-            color: var(--primary-green);
-            font-size: 1.2rem;
-        }
-
-        .legal-content p {
-            line-height: 1.6;
-            opacity: 0.8;
-            margin-bottom: 15px;
-        }
-    </style>
 </head>
 
 <body>
@@ -26,43 +13,94 @@
                     height="388">
             </a>
             <div style="flex-grow: 1;"></div>
+            <button class="theme-toggle-btn nav-theme-btn" type="button" title="{{ t('theme_dark') }}" aria-label="{{ t('theme_dark') }}" aria-pressed="false">
+                <svg class="icon-moon" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+                <svg class="icon-sun" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <circle cx="12" cy="12" r="5"></circle>
+                    <line x1="12" y1="1" x2="12" y2="3"></line>
+                    <line x1="12" y1="21" x2="12" y2="23"></line>
+                    <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                    <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                    <line x1="1" y1="12" x2="3" y2="12"></line>
+                    <line x1="21" y1="12" x2="23" y2="12"></line>
+                    <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                    <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                </svg>
+            </button>
+            <button class="lang-switcher-btn nav-lang-btn" type="button" title="{{ t('change_lang') }}" aria-label="{{ t('change_lang') }}">
+                <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="2" x2="22" y1="12" y2="12"></line>
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                </svg>
+                <span>{{ current_lang | upper }}</span>
+            </button>
             <a class="nav-link" href="{{ url_for_page('home') }}" style="margin-left: 0;">{{ t('return_home') }}</a>
         </nav>
 
-        <div class="about-content legal-content">
-            <h1>{{ t('legal_title') }}</h1>
+        <main class="about-content about-editorial">
+            <header class="editorial-hero">
+                <h1>{{ t('legal_title') }}</h1>
+            </header>
 
-            <section class="about-section">
-                <h2>{{ t('legal_editor_title') }}</h2>
-                <p>{{ t('legal_editor_content') }}</p>
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">01</span>
+                    <h2>{{ t('legal_editor_title').split('. ', 1)[-1] }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('legal_editor_content') }}</p>
+                </div>
             </section>
 
-            <section class="about-section">
-                <h2>{{ t('legal_hosting_title') }}</h2>
-                <p>{{ t('legal_hosting_content') }}</p>
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">02</span>
+                    <h2>{{ t('legal_hosting_title').split('. ', 1)[-1] }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('legal_hosting_content') }}</p>
+                </div>
             </section>
 
-            <section class="about-section">
-                <h2>{{ t('legal_intellectual_title') }}</h2>
-                <p>{{ t('legal_intellectual_content') }}</p>
-                <p>
-                    {% set instagram_btn = '<a href="https://www.instagram.com/ne_ermak/" target="_blank" rel="noopener noreferrer" class="btn-instagram"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line></svg><span class="btn-prefix">' ~ t('instagram_hover_prefix') ~ '</span><span>@ne_ermak</span></a>' %}
-                    {{ t('legal_design_credit', designer=instagram_btn) | safe }}
-                </p>
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">03</span>
+                    <h2>{{ t('legal_intellectual_title').split('. ', 1)[-1] }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('legal_intellectual_content') }}</p>
+                    <p>
+                        {% set instagram_btn = '<a href="https://www.instagram.com/ne_ermak/" target="_blank" rel="noopener noreferrer" class="btn-instagram" title="' ~ t('instagram_hover_prefix') ~ ' Instagram"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line></svg><span>@ne_ermak</span></a>' %}
+                        {{ t('legal_design_credit', designer=instagram_btn) | safe }}
+                    </p>
+                </div>
             </section>
 
-            <section class="about-section">
-                <h2>{{ t('legal_responsibility_title') }}</h2>
-                <p>{{ t('legal_responsibility_content') }}</p>
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">04</span>
+                    <h2>{{ t('legal_responsibility_title').split('. ', 1)[-1] }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('legal_responsibility_content') }}</p>
+                </div>
             </section>
 
-            <section class="about-section">
-                <h2>{{ t('legal_privacy_title') }}</h2>
-                <p>{{ t('legal_privacy_content') }}</p>
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">05</span>
+                    <h2>{{ t('legal_privacy_title').split('. ', 1)[-1] }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('legal_privacy_content') }}</p>
+                </div>
             </section>
-        </div>
+        </main>
 
-        <footer class="linia-footer">
+        <footer class="linia-footer about-footer">
             <div class="footer-signature-container">
                 <span class="signature-text">{{ t('footer_signature') }}</span>
                 <div class="color-bar-signature"></div>
@@ -78,16 +116,16 @@
                 </svg>
                 <span>{{ t('nav_home') }}</span>
             </a>
-            <a class="bottom-nav-item" href="{{ url_for_page('planner') }}">
+            <a class="bottom-nav-item" href="{{ url_for_page('map') }}">
                 <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                    stroke-width="2" viewBox="0 0 24 24" width="24">
-                    <circle cx="6" cy="19" r="3"></circle>
-                    <path d="M9 19h8.5a3.5 3.5 0 1 0 0-7h-11a3.5 3.5 0 1 1 0-7H15"></path>
-                    <circle cx="18" cy="5" r="3"></circle>
+                    stroke-width="2" viewBox="0 0 24 24" width="24" aria-hidden="true">
+                    <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                    <line x1="8" y1="2" x2="8" y2="18"></line>
+                    <line x1="16" y1="6" x2="16" y2="22"></line>
                 </svg>
-                <span>{{ t('nav_itinerary') }}</span>
+                <span>{{ t('nav_map') }}</span>
             </a>
-            <a class="bottom-nav-item" href="{{ url_for_page('about') }}">
+            <a class="bottom-nav-item active" href="{{ url_for_page('about') }}">
                 <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
                     stroke-width="2" viewBox="0 0 24 24" width="24">
                     <circle cx="12" cy="12" r="10"></circle>

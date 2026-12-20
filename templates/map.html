@@ -8,289 +8,366 @@
 </head>
 
 <body>
-    {% set lang_prefix = '' if current_lang == 'fr' else '/' ~ current_lang %}
     <div class="map-page">
         <div id="map"></div>
 
+        <!-- Raccourci Accueil desktop uniquement (masqué sur mobile où la bottom-nav prend le relais) -->
         <a class="expanding-nav-btn nav-btn-home" href="{{ url_for_page('home') }}" data-label="{{ t('nav_home') }}">
-            <svg class="svgIcon" fill="none" height="24" stroke="currentColor" stroke-linecap="round"
-                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24">
+            <svg class="svgIcon" fill="none" height="22" stroke="currentColor" stroke-linecap="round"
+                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="22" aria-hidden="true">
                 <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
                 <polyline points="9 22 9 12 15 12 15 22"></polyline>
             </svg>
         </a>
 
-        <a class="expanding-nav-btn nav-btn-planner" href="{{ url_for_page('planner') }}"
-            data-label="{{ t('nav_itinerary') }}">
-            <svg class="svgIcon" fill="none" height="22" stroke="currentColor" stroke-linecap="round"
-                stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24" width="22">
-                <circle cx="6" cy="19" r="3"></circle>
-                <path d="M9 19h8.5a3.5 3.5 0 1 0 0-7h-11a3.5 3.5 0 1 1 0-7H15"></path>
-                <circle cx="18" cy="5" r="3"></circle>
-            </svg>
-        </a>
-
-        <div class="trip-details-panel" id="tripDetailsPanel">
-            <div class="trip-details-header">
-                <div class="trip-details-title-container">
-                    <h3 id="tripPanelTitle"></h3>
-                    <span class="trip-details-subtitle" id="tripPanelSubtitle"></span>
-                </div>
-                <button class="trip-details-close" id="tripPanelClose" title="{{ t('btn_close') }}">×</button>
-            </div>
-            <div class="trip-details-body" id="tripPanelBody">
-            </div>
-        </div>
-
-        <div class="map-search-bar-container">
-            <div class="map-search-wrapper">
-                <input autocomplete="off" class="map-search-bar" id="mapSearchInput"
-                    placeholder="{{ t('search_start') }}" type="text" />
-                <svg class="map-search-icon" fill="none" height="18" id="mapSearchIcon" stroke="currentColor"
-                    stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="18">
-                    <circle cx="11" cy="11" r="8"></circle>
-                    <line x1="21" x2="16.65" y1="21" y2="16.65"></line>
-                </svg>
-                <div class="spinner map-search-spinner" id="mapSearchSpinner" style="display:none;"></div>
-            </div>
-            <div class="map-suggestions" id="mapSuggestions"></div>
-        </div>
-
-        <div class="loading-overlay" id="loadingOverlay">
-            <div class="spinner"></div>
-            <span id="loadingText" style="margin-top: 10px;">{{ t('loading') }}</span>
-        </div>
-
-        <button class="reopen-panel-btn" id="reopenPanelBtn" style="display:none;" title="Afficher les lignes">
-            <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                stroke-width="2.5" viewBox="0 0 24 24" width="24">
+        <!-- Bouton flottant mobile pour rouvrir le panneau quand il est réduit -->
+        <button class="reopen-panel-btn" id="reopenPanelBtn" style="display:none;" type="button">
+            <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
+                stroke-width="2.4" viewBox="0 0 24 24" width="16" aria-hidden="true">
                 <polyline points="18 15 12 9 6 15"></polyline>
             </svg>
+            <span id="reopenPanelLabel">{{ t('show_panel') }}</span>
         </button>
 
-        <div class="route-panel" id="routePanel">
-            <div class="route-panel-header">
-                <div>
-                    <h2 id="routePanelTitle">{{ t('loading') }}</h2>
-                    <div class="operator-legend" id="operatorLegend" style="display:none;">
-                        <div class="legend-item"><span class="legend-color-box legend-flixbus"></span> Flixbus</div>
-                        <div class="legend-item"><span class="legend-color-box legend-blablacar"></span> BlaBlaCar</div>
+        <!-- Panneau latéral unifié (Desktop 390px / Mobile bottom-sheet repliable) -->
+        <aside class="unified-panel" id="unifiedPanel">
+            <button class="panel-sheet-handle" id="panelSheetHandle" type="button" aria-label="{{ t('btn_close') }}">
+                <span class="panel-sheet-bar" aria-hidden="true"></span>
+            </button>
+
+            <div class="unified-panel-header">
+                <div class="unified-brand-row">
+                    <a href="{{ url_for_page('home') }}" class="panel-brand-link" aria-label="Linia">
+                        <img src="{{ url_for('static', filename='linia-logo.svg') }}" alt="Linia" class="panel-logo"
+                            width="1028" height="388">
+                    </a>
+                    <div class="unified-header-actions">
+                        <button type="button" class="panel-icon-btn" id="panelShareBtn"
+                            title="{{ t('btn_share') }}" aria-label="{{ t('btn_share') }}" style="display:none;">
+                            <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round"
+                                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                                <circle cx="18" cy="5" r="3"></circle>
+                                <circle cx="6" cy="12" r="3"></circle>
+                                <circle cx="18" cy="19" r="3"></circle>
+                                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+                                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+                            </svg>
+                        </button>
+                        <button type="button" class="theme-toggle-btn panel-icon-btn"
+                            title="{{ t('theme_dark') }}" aria-label="{{ t('theme_dark') }}" aria-pressed="false">
+                            <svg class="icon-moon" fill="none" height="16" stroke="currentColor" stroke-linecap="round"
+                                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                            </svg>
+                            <svg class="icon-sun" fill="none" height="16" stroke="currentColor" stroke-linecap="round"
+                                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                                <circle cx="12" cy="12" r="5"></circle>
+                                <line x1="12" y1="1" x2="12" y2="3"></line>
+                                <line x1="12" y1="21" x2="12" y2="23"></line>
+                                <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                                <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                                <line x1="1" y1="12" x2="3" y2="12"></line>
+                                <line x1="21" y1="12" x2="23" y2="12"></line>
+                                <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                                <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                            </svg>
+                        </button>
+                        <button type="button" class="lang-switcher-btn panel-icon-btn"
+                            title="{{ t('change_lang') }}" aria-label="{{ t('change_lang') }}">
+                            <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round"
+                                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                                <circle cx="12" cy="12" r="10"></circle>
+                                <line x1="2" x2="22" y1="12" y2="12"></line>
+                                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                            </svg>
+                        </button>
+                        <button type="button" class="panel-icon-btn panel-collapse-btn" id="panelCollapseBtn"
+                            title="{{ t('btn_close') }}" aria-label="{{ t('btn_close') }}">×</button>
                     </div>
                 </div>
-                <button class="route-panel-close" id="routePanelClose">×</button>
-            </div>
-            <div class="route-controls">
-                <div class="filter-pills">
-                    <button class="filter-pill active" data-filter="all">Tout</button>
-                    <button class="filter-pill" data-filter="flixbus">Flixbus</button>
-                    <button class="filter-pill" data-filter="blablacar_bus">BlaBlaCar</button>
-                </div>
-                <div class="route-filter-search">
-                    <input id="routeLocalSearch" data-i18n-placeholder="search_city"
-                        placeholder="🔍 Rechercher une ville..." type="text" />
-                </div>
-            </div>
-            <div class="route-panel-body" id="routePanelBody">
-            </div>
-        </div>
-        {% if preloaded_start_id and preloaded_end_id %}
-        <div class="sr-only"
-            style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0;">
 
-            {% if current_lang == 'fr' %}
-            <h1>Trajet en bus de {{ city_a_name }} à {{ city_b_name }}</h1>
-            <p>La distance entre {{ city_a_name }} et {{ city_b_name }} est couverte par les opérateurs de bus longue
-                distance comme FlixBus et BlaBlaCar Bus. Consultez notre carte interactive pour visualiser le tracé de
-                ce trajet complet et préparez votre voyage en bus.</p>
-            {% elif current_lang == 'en' %}
-            <h1>Bus route from {{ city_a_name }} to {{ city_b_name }}</h1>
-            <p>The distance between {{ city_a_name }} and {{ city_b_name }} is covered by long-distance bus operators
-                like FlixBus and BlaBlaCar Bus. View our interactive map to see the full route and plan your bus trip.
-            </p>
-            {% elif current_lang == 'de' %}
-            <h1>Busverbindung von {{ city_a_name }} nach {{ city_b_name }}</h1>
-            <p>Die Strecke zwischen {{ city_a_name }} und {{ city_b_name }} wird von Fernbusanbietern wie FlixBus und
-                BlaBlaCar Bus bedient. Sehen Sie sich unsere interaktive Karte an, um die Route zu überprüfen und Ihre
-                Reise zu planen.</p>
-            {% elif current_lang == 'es' %}
-            <h1>Ruta de autobús de {{ city_a_name }} a {{ city_b_name }}</h1>
-            <p>La distancia entre {{ city_a_name }} y {{ city_b_name }} está cubierta por operadores de autobuses de
-                larga distancia como FlixBus y BlaBlaCar Bus. Consulta nuestro mapa interactivo para ver la ruta
-                completa.</p>
-            {% elif current_lang == 'pt' %}
-            <h1>Viagem de ônibus de {{ city_a_name }} para {{ city_b_name }}</h1>
-            <p>A distância entre {{ city_a_name }} e {{ city_b_name }} é coberta por operadores de ônibus de longa
-                distância como FlixBus e BlaBlaCar Bus. Consulte nosso mapa interativo para visualizar o percurso
-                completo desta viagem e prepare sua viagem de ônibus.</p>
-            {% elif current_lang == 'nl' %}
-            <h1>Busreis van {{ city_a_name }} naar {{ city_b_name }}</h1>
-            <p>De afstand tussen {{ city_a_name }} en {{ city_b_name }} wordt gedekt door langeafstandsbusmaatschappijen
-                zoals FlixBus en BlaBlaCar Bus. Bekijk onze interactieve kaart om de volledige route te zien en bereid
-                je busreis voor.</p>
-            {% elif current_lang == 'sq' %}
-            <h1>Udhëtim me autobus nga {{ city_a_name }} në {{ city_b_name }}</h1>
-            <p>Distanca midis {{ city_a_name }} dhe {{ city_b_name }} mbulohet nga operatorët e autobusëve në distanca
-                të gjata si FlixBus dhe BlaBlaCar Bus. Shikoni hartën tonë interaktive për të parë itinerarin e plotë
-                dhe përgatitni udhëtimin tuaj me autobus.</p>
-            {% elif current_lang == 'ca' %}
-            <h1>Viatge en autobús de {{ city_a_name }} a {{ city_b_name }}</h1>
-            <p>La distància entre {{ city_a_name }} i {{ city_b_name }} està coberta per operadors d'autobusos de llarga
-                distància com FlixBus i BlaBlaCar Bus. Consulteu el nostre mapa interactiu per visualitzar el traçat
-                complet d'aquest viatge i prepareu el vostre viatge en autobús.</p>
-            {% elif current_lang == 'hr' %}
-            <h1>Autobusna ruta od {{ city_a_name }} do {{ city_b_name }}</h1>
-            <p>Udaljenost između {{ city_a_name }} i {{ city_b_name }} pokrivena je autobusnim prijevoznicima na dugim
-                relacijama kao što su FlixBus i BlaBlaCar Bus. Pogledajte našu interaktivnu kartu da vidite cijelu rutu
-                i pripremite svoje putovanje autobusom.</p>
-            {% elif current_lang == 'bg' %}
-            <h1>Автобусен маршрут от {{ city_a_name }} до {{ city_b_name }}</h1>
-            <p>Разстоянието между {{ city_a_name }} и {{ city_b_name }} се обслужва от автобусни оператори на дълги
-                разстояния като FlixBus и BlaBlaCar Bus. Разгледайте нашата интерактивна карта, за да визуализирате
-                пълния маршрут и да подготвите пътуването си с автобус.</p>
-            {% elif current_lang == 'da' %}
-            <h1>Busrejse fra {{ city_a_name }} til {{ city_b_name }}</h1>
-            <p>Afstanden mellem {{ city_a_name }} og {{ city_b_name }} dækkes af langdistancebusoperatører som FlixBus
-                og BlaBlaCar Bus. Se vores interaktive kort for at se hele ruten og forbered din bustur.</p>
-            {% elif current_lang == 'et' %}
-            <h1>Bussireis {{ city_a_name }}st {{ city_b_name }}e</h1>
-            <p>Vahemaa {{ city_a_name }} ja {{ city_b_name }} vahel on kaetud pikaajaliste bussioperaatoritega nagu
-                FlixBus ja BlaBlaCar Bus. Vaadake meie interaktiivset kaarti, et näha kogu marsruuti ja valmistuda oma
-                bussireisiks.</p>
-            {% elif current_lang == 'fi' %}
-            <h1>Bussimatka {{ city_a_name }}sta {{ city_b_name }}n</h1>
-            <p>Etäisyys {{ city_a_name }}n ja {{ city_b_name }}n välillä katetaan pitkän matkan bussioperaattoreilla,
-                kuten FlixBus ja BlaBlaCar Bus. Katso interaktiivista karttaamme nähdäksesi koko reitin ja valmistaudu
-                bussimatkaasi.</p>
-            {% elif current_lang == 'el' %}
-            <h1>Δρομολόγιο λεωφορείου από {{ city_a_name }} προς {{ city_b_name }}</h1>
-            <p>Η απόσταση μεταξύ {{ city_a_name }} και {{ city_b_name }} καλύπτεται από υπεραστικές εταιρείες λεωφορείων
-                όπως οι FlixBus και BlaBlaCar Bus. Δείτε τον διαδραστικό μας χάρτη για να οπτικοποιήσετε ολόκληρη τη
-                διαδρομή και ετοιμάστε το ταξίδι σας με λεωφορείο.</p>
-            {% elif current_lang == 'hu' %}
-            <h1>Buszjárat {{ city_a_name }} és {{ city_b_name }} között</h1>
-            <p>A {{ city_a_name }} és {{ city_b_name }} közötti távolságot távolsági buszüzemeltetők, mint a FlixBus és
-                a BlaBlaCar Bus fedezik. Tekintse meg interaktív térképünket a teljes útvonal megjelenítéséhez és
-                készüljön fel buszos utazására.</p>
-            {% elif current_lang == 'hi' %}
-            <h1>{{ city_a_name }} से {{ city_b_name }} के लिए बस मार्ग</h1>
-            <p>{{ city_a_name }} और {{ city_b_name }} के बीच की दूरी लंबी दूरी की बस ऑपरेटरों जैसे FlixBus और BlaBlaCar
-                Bus द्वारा कवर की जाती है। पूरे मार्ग को देखने और अपनी बस यात्रा की तैयारी के लिए हमारे इंटरैक्टिव
-                मानचित्र को देखें।</p>
-            {% elif current_lang == 'lv' %}
-            <h1>Autobusa maršruts no {{ city_a_name }} uz {{ city_b_name }}</h1>
-            <p>Attālumu starp {{ city_a_name }} un {{ city_b_name }} sedz tālsatiksmes autobusu operatori, piemēram,
-                FlixBus un BlaBlaCar Bus. Apskatiet mūsu interaktīvo karti, lai vizualizētu visu maršrutu un sagatavotos
-                savam autobusa braucienam.</p>
-            {% elif current_lang == 'lt' %}
-            <h1>Autobuso maršrutas iš {{ city_a_name }} į {{ city_b_name }}</h1>
-            <p>Atstumą tarp {{ city_a_name }} ir {{ city_b_name }} dengia tolimojo susisiekimo autobusų operatoriai,
-                tokie kaip „FlixBus“ ir „BlaBlaCar Bus“. Peržiūrėkite mūsų interaktyvų žemėlapį, kad pamatytumėte visą
-                maršrutą ir pasiruoštumėte kelionei autobusu.</p>
-            {% elif current_lang == 'lb' %}
-            <h1>Busstreck vun {{ city_a_name }} op {{ city_b_name }}</h1>
-            <p>D'Distanz tëscht {{ city_a_name }} an {{ city_b_name }} gëtt vu Fernbusbetreiber wéi FlixBus a BlaBlaCar
-                Bus ofgedeckt. Kuckt eis interaktiv Kaart fir de ganzen Trajet ze gesinn a preparéiert Är Busrees.</p>
-            {% elif current_lang == 'mk' %}
-            <h1>Автобуска рута од {{ city_a_name }} до {{ city_b_name }}</h1>
-            <p>Растојанието помеѓу {{ city_a_name }} и {{ city_b_name }} е покриено од автобуски оператори на долги
-                релации како FlixBus и BlaBlaCar Bus. Погледнете ја нашата интерактивна карта за да ја визуелизирате
-                целата рута и подгответе го вашето патување со автобус.</p>
-            {% elif current_lang == 'ro' %}
-            <h1>Cursă cu autobuzul de la {{ city_a_name }} la {{ city_b_name }}</h1>
-            <p>Distanța dintre {{ city_a_name }} și {{ city_b_name }} este acoperită de operatori de autobuze pe
-                distanțe lungi, cum ar fi FlixBus și BlaBlaCar Bus. Consultați harta noastră interactivă pentru a
-                vizualiza traseul complet și pregătiți-vă călătoria cu autobuzul.</p>
-            {% elif current_lang == 'pl' %}
-            <h1>Trasa autobusowa z {{ city_a_name }} do {{ city_b_name }}</h1>
-            <p>Odległość między {{ city_a_name }} a {{ city_b_name }} jest obsługiwana przez dalekobieżnych przewoźników
-                autobusowych, takich jak FlixBus i BlaBlaCar Bus. Sprawdź naszą interaktywną mapę, aby zobaczyć pełną
-                trasę i przygotować się do podróży autobusem.</p>
-            {% elif current_lang == 'cs' %}
-            <h1>Autobusová trasa z {{ city_a_name }} do {{ city_b_name }}</h1>
-            <p>Vzdálenost mezi {{ city_a_name }} a {{ city_b_name }} je pokryta dálkovými autobusovými dopravci, jako
-                jsou FlixBus a BlaBlaCar Bus. Podívejte se na naši interaktivní mapu a zobrazte si celou trasu a
-                připravte se na cestu autobusem.</p>
-            {% elif current_lang == 'sk' %}
-            <h1>Autobusová trasa z {{ city_a_name }} do {{ city_b_name }}</h1>
-            <p>Vzdialenosť medzi {{ city_a_name }} a {{ city_b_name }} je pokrytá diaľkovými autobusovými dopravcami,
-                ako sú FlixBus a BlaBlaCar Bus. Pozrite si našu interaktívnu mapu a zobrazte si celú trasu a pripravte
-                sa na cestu autobusom.</p>
-            {% elif current_lang == 'sl' %}
-            <h1>Avtobusna pot od {{ city_a_name }} do {{ city_b_name }}</h1>
-            <p>Razdaljo med {{ city_a_name }} in {{ city_b_name }} pokrivajo medkrajevni avtobusni prevozniki, kot sta
-                FlixBus in BlaBlaCar Bus. Oglejte si naš interaktivni zemljevid, da si ogledate celotno pot in se
-                pripravite na potovanje z avtobusom.</p>
-            {% elif current_lang == 'sv' %}
-            <h1>Bussresa från {{ city_a_name }} till {{ city_b_name }}</h1>
-            <p>Avståndet mellan {{ city_a_name }} och {{ city_b_name }} täcks av långdistansbussoperatörer som FlixBus
-                och BlaBlaCar Bus. Se vår interaktiva karta för att visualisera hela rutten och förbered din bussresa.
-            </p>
-            {% elif current_lang == 'tr' %}
-            <h1>{{ city_a_name }}'dan {{ city_b_name }}'a otobüs güzergahı</h1>
-            <p>{{ city_a_name }} ile {{ city_b_name }} arasındaki mesafe, FlixBus ve BlaBlaCar Bus gibi uzun mesafe
-                otobüs işletmecileri tarafından kapsanmaktadır. Tam güzergahı görmek ve otobüs yolculuğunuzu planlamak
-                için etkileşimli haritamızı inceleyin.</p>
-            {% elif current_lang == 'uk' %}
-            <h1>Автобусний маршрут з {{ city_a_name }} до {{ city_b_name }}</h1>
-            <p>Відстань між {{ city_a_name }} та {{ city_b_name }} покривається операторами далекого сполучення, такими
-                як FlixBus та BlaBlaCar Bus. Перегляньте нашу інтерактивну карту, щоб побачити повний маршрут та
-                підготуватися до подорожі автобусом.</p>
-            {% elif current_lang == 'ru' %}
-            <h1>Автобусный маршрут из {{ city_a_name }} в {{ city_b_name }}</h1>
-            <p>Расстояние между {{ city_a_name }} и {{ city_b_name }} покрывается операторами междугородних автобусов,
-                такими как FlixBus и BlaBlaCar Bus. Посмотрите нашу интерактивную карту, чтобы визуализировать полный
-                маршрут и подготовиться к поездке на автобусе.</p>
-            {% elif current_lang == 'be' %}
-            <h1>Аўтобусны маршрут з {{ city_a_name }} у {{ city_b_name }}</h1>
-            <p>Адлегласць паміж {{ city_a_name }} і {{ city_b_name }} пакрываецца аператарамі міжгародніх аўтобусаў,
-                такімі як FlixBus і BlaBlaCar Bus. Праглядзіце нашу інтэрактыўную карту, каб убачыць поўны маршрут і
-                падрыхтавацца да паездкі на аўтобусе.</p>
-            {% else %}
-            <h1>Bus : {{ city_a_name }} - {{ city_b_name }}</h1>
-            <p>Bus routes (Flixbus, BlaBlaCar Bus) between {{ city_a_name }} and {{ city_b_name }}. Interactive map and
-                itinerary.</p>
+                <div class="unified-mode-tabs" id="modeTabs" role="tablist">
+                    <button type="button" class="unified-mode-btn active" data-mode="direct" role="tab" aria-selected="true">
+                        {{ t('features_mode_isochrone') }}
+                    </button>
+                    <button type="button" class="unified-mode-btn" data-mode="meeting" role="tab" aria-selected="false">
+                        {{ t('features_mode_meeting') }}
+                    </button>
+                </div>
+            </div>
+
+            <!-- Champs de recherche selon le mode -->
+            <div class="unified-inputs">
+                <!-- Mode 1 : Départs directs (1 à 4 origines) -->
+                <div id="directInputBlock">
+                    <div class="features-origin-input-row">
+                        <div class="features-search-field">
+                            <svg class="features-field-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round"
+                                stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="15" aria-hidden="true">
+                                <circle cx="11" cy="11" r="8"></circle>
+                                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                            </svg>
+                            <input type="text" id="originCityInput" autocomplete="off"
+                                placeholder="{{ t('search_start') }}" />
+                            <div class="features-suggestions" id="originSuggestions"></div>
+                        </div>
+                        <button type="button" class="features-add-origin-btn" id="addOriginBtn"
+                            title="{{ t('features_add_origin_title') }}" style="display:none;">
+                            {{ t('features_add_origin') }}
+                        </button>
+                    </div>
+
+                    <div class="features-origin-chips" id="originChips" style="display:none;"></div>
+
+                    <div class="features-search-field features-extra-origin-wrap" id="extraOriginWrap" style="display:none;">
+                        <svg class="features-field-icon" fill="none" height="15" stroke="currentColor" stroke-linecap="round"
+                            stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="15" aria-hidden="true">
+                            <line x1="12" y1="5" x2="12" y2="19"></line>
+                            <line x1="5" y1="12" x2="19" y2="12"></line>
+                        </svg>
+                        <input type="text" id="extraOriginInput" autocomplete="off"
+                            placeholder="{{ t('features_add_origin_placeholder') }}" />
+                        <div class="features-suggestions" id="extraOriginSuggestions"></div>
+                    </div>
+
+                    <div class="unified-info-banner" id="noDirectRouteBanner" style="display:none;" role="status"></div>
+                </div>
+
+                <!-- Mode 2 : Point de rencontre (2 villes) -->
+                <div id="meetingInputBlock" style="display:none;">
+                    <div class="features-search-field">
+                        <span class="features-field-badge features-field-badge--a">A</span>
+                        <input type="text" id="meetingCityAInput" autocomplete="off"
+                            placeholder="{{ t('features_city_a_placeholder') }}" />
+                        <div class="features-suggestions" id="meetingSuggestionsA"></div>
+                    </div>
+                    <div class="features-search-field" style="margin-top: 8px;">
+                        <span class="features-field-badge features-field-badge--b">B</span>
+                        <input type="text" id="meetingCityBInput" autocomplete="off"
+                            placeholder="{{ t('features_city_b_placeholder') }}" />
+                        <div class="features-suggestions" id="meetingSuggestionsB"></div>
+                    </div>
+                    <button type="button" class="features-direct-note features-direct-note--btn"
+                        id="meetingDirectNote" style="display:none;"></button>
+                </div>
+            </div>
+
+            <!-- Barre compacte sous-onglets + recherche locale + tiroir filtres repliable -->
+            <div class="unified-toolbar" id="unifiedToolbar" style="display:none;">
+                <div class="unified-subtabs" id="directSubTabs" role="tablist">
+                    <button type="button" class="unified-subtab-btn active" data-subtab="destinations" role="tab" aria-selected="true">
+                        <span>{{ t('tab_destinations') }}</span>
+                        <span class="route-tab-count" id="destTabCount">0</span>
+                    </button>
+                    <button type="button" class="unified-subtab-btn" data-subtab="lines" role="tab" aria-selected="false">
+                        <span>{{ t('tab_lines') }}</span>
+                        <span class="route-tab-count" id="linesTabCount">0</span>
+                    </button>
+                </div>
+
+                <div class="unified-filter-row">
+                    <div class="unified-local-search">
+                        <input type="text" id="localFilterInput" placeholder="{{ t('filter_cities') }}" autocomplete="off" />
+                    </div>
+                    <button type="button" class="unified-filters-toggle" id="filtersToggleBtn" aria-expanded="false" aria-controls="filtersDrawer">
+                        <svg fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
+                            stroke-width="2" viewBox="0 0 24 24" width="14" aria-hidden="true">
+                            <line x1="4" y1="21" x2="4" y2="14"></line>
+                            <line x1="4" y1="10" x2="4" y2="3"></line>
+                            <line x1="12" y1="21" x2="12" y2="12"></line>
+                            <line x1="12" y1="8" x2="12" y2="3"></line>
+                            <line x1="20" y1="21" x2="20" y2="16"></line>
+                            <line x1="20" y1="12" x2="20" y2="3"></line>
+                            <line x1="1" y1="14" x2="7" y2="14"></line>
+                            <line x1="9" y1="8" x2="15" y2="8"></line>
+                            <line x1="17" y1="16" x2="23" y2="16"></line>
+                        </svg>
+                        <span>{{ t('filters_btn') }}</span>
+                        <span class="unified-filters-badge" id="filtersActiveBadge" style="display:none;">0</span>
+                        <span class="unified-filters-chevron" id="filtersChevron" aria-hidden="true">▾</span>
+                    </button>
+                </div>
+
+                <!-- Rappel des filtres actifs sous forme de pastilles amovibles -->
+                <div class="active-filter-chips" id="activeFilterChips" style="display:none;"></div>
+
+                <!-- Tiroir Filtres repliable -->
+                <div class="filters-drawer" id="filtersDrawer" style="display:none;">
+                    <div class="features-filter-group" id="durationFilterGroup">
+                        <div class="features-filter-row-head">
+                            <span class="features-filter-label">{{ t('features_duration_label') }}</span>
+                            <span class="features-filter-value" id="durationReadout">{{ t('features_duration_all') }}</span>
+                        </div>
+                        <div class="features-duration-pills" id="durationPills">
+                            <button type="button" class="features-pill active" data-max-hours="0">{{ t('features_duration_all') }}</button>
+                            <button type="button" class="features-pill" data-max-hours="3">&lt; 3h</button>
+                            <button type="button" class="features-pill" data-max-hours="6">&lt; 6h</button>
+                            <button type="button" class="features-pill" data-max-hours="10">&lt; 10h</button>
+                        </div>
+                        <input type="range" id="durationSlider" class="features-range" min="1" max="24" step="1" value="24"
+                            aria-label="{{ t('features_duration_label') }}" />
+                    </div>
+
+                    <div class="features-filter-group" id="whenFilterGroup">
+                        <div class="features-filter-row-head">
+                            <span class="features-filter-label">{{ t('filter_when_label') }}</span>
+                            <span class="features-date-validity" id="dateValidity" style="display:none;"></span>
+                        </div>
+                        <div class="when-mode-pills" id="whenModePills" role="group" aria-label="{{ t('filter_when_label') }}">
+                            <button type="button" class="when-pill active" id="whenAnyBtn" data-when-mode="any" aria-pressed="true">
+                                <span class="when-pill-main">{{ t('filter_when_any') }}</span>
+                            </button>
+                            <button type="button" class="when-pill" id="weekendToggle" data-when-mode="weekend" aria-pressed="false">
+                                <span class="when-pill-main">{{ t('filter_when_weekend') }}</span>
+                                <span class="when-pill-sub">{{ t('filter_when_weekend_sub') }}</span>
+                            </button>
+                            <button type="button" class="when-pill" id="whenDateBtn" data-when-mode="date" aria-pressed="false">
+                                <span class="when-pill-main">{{ t('filter_when_date') }}</span>
+                            </button>
+                        </div>
+                        <div class="features-date-row" id="weekendSelectWrap" style="display:none;">
+                            <select id="weekendSelect" class="features-weekend-select" aria-label="{{ t('filter_when_weekend') }}">
+                                <option value="">{{ t('filter_weekend_placeholder') }}</option>
+                            </select>
+                            <button type="button" class="features-date-clear" id="weekendClearBtn"
+                                title="{{ t('btn_close') }}" aria-label="{{ t('btn_close') }}" style="display:none;">×</button>
+                        </div>
+                        <div class="features-date-row" id="specificDateWrap" style="display:none;">
+                            <input type="date" id="dateInput" class="features-date-input"
+                                min="{{ feed_meta.min_date or '' }}" max="{{ feed_meta.max_date or '' }}"
+                                aria-label="{{ t('filter_when_date') }}" />
+                            <button type="button" class="features-date-clear" id="dateClearBtn"
+                                title="{{ t('btn_close') }}" aria-label="{{ t('btn_close') }}" style="display:none;">×</button>
+                        </div>
+                    </div>
+
+                    <div class="features-filter-group features-filter-divider" id="returnFilterGroup">
+                        <button type="button" class="return-switch-row" id="roundtripToggle" role="switch" aria-checked="false">
+                            <span class="return-switch-text">
+                                <span class="return-switch-title">{{ t('filter_return_title') }}</span>
+                                <span class="return-switch-desc" id="roundtripDesc">{{ t('filter_return_desc') }}</span>
+                            </span>
+                            <span class="return-switch-track" aria-hidden="true">
+                                <span class="return-switch-thumb"></span>
+                            </span>
+                        </button>
+                    </div>
+
+                    <div class="features-filter-group" id="operatorFilterGroup" style="display:none;">
+                        <div class="filter-pills" id="operatorFilterPills"></div>
+                    </div>
+                </div>
+
+                <!-- Compteur + Tri -->
+                <div class="features-sort-bar" id="sortBar">
+                    <span class="features-results-count" id="resultsCount">0</span>
+                    <div class="features-sort-pills" id="sortPills" aria-label="{{ t('features_sort_label') }}"></div>
+                </div>
+            </div>
+
+            <!-- Zone scrollable résultats + bandeau Nouvelles & saisonnières -->
+            <div class="unified-scroll-body" id="unifiedScrollBody">
+                <div class="linia-changes-bar" id="changesBar" style="display:none;"></div>
+
+                <!-- Liste des résultats (Destinations / Lignes / Points de rencontre) -->
+                <div class="unified-results-body" id="resultsBody">
+                    <div class="panel-empty-state" id="emptyState">
+                        <p>{{ t('features_empty_isochrone') }}</p>
+                    </div>
+                </div>
+            </div>
+
+            {% if covered_operators_text %}
+            <div class="panel-coverage-footer">
+                <a class="panel-coverage-link" href="{{ url_for_page('about') }}#sources">
+                    <span>{{ t('covered_network_label') }} :</span>
+                    <strong>{{ covered_operators_text }}</strong>
+                </a>
+            </div>
             {% endif %}
 
+            <!-- Vue détail coulissante intégrée (A → B, ligne ou Point de rencontre) -->
+            <div class="features-detail-panel" id="detailPanel">
+                <button class="panel-sheet-handle detail-sheet-handle" id="detailSheetHandle" type="button" aria-label="{{ t('btn_close') }}">
+                    <span class="panel-sheet-bar" aria-hidden="true"></span>
+                </button>
+                <div class="features-detail-header">
+                    <div class="features-detail-top-row">
+                        <button type="button" class="panel-back-btn" id="detailClose">
+                            <span aria-hidden="true">←</span>
+                            <span id="detailBackLabel">{{ t('btn_back') }}</span>
+                        </button>
+                        <button type="button" class="panel-icon-btn detail-collapse-btn" id="detailCollapseBtn"
+                            title="{{ t('btn_close') }}" aria-label="{{ t('btn_close') }}">×</button>
+                    </div>
+                    <div class="features-detail-heading">
+                        <h3 id="detailTitle"></h3>
+                        <span class="features-detail-subtitle" id="detailSubtitle"></span>
+                    </div>
+                </div>
+                <div class="features-detail-body" id="detailBody"></div>
+            </div>
+        </aside>
+
+        <!-- Légende carte (complète sur desktop, pastille repliable sur mobile) -->
+        <div class="map-legend-wrap" id="mapLegendWrap" style="display:none;">
+            <button type="button" class="legend-mobile-toggle" id="legendMobileToggle" aria-expanded="false">
+                <span class="legend-mobile-dots" aria-hidden="true">
+                    <i style="background:#16a34a;"></i>
+                    <i style="background:#0d9488;"></i>
+                    <i style="background:#2563eb;"></i>
+                    <i style="background:#414283;"></i>
+                </span>
+                <span>{{ t('legend_btn') }}</span>
+            </button>
+            <div class="features-legend" id="mapLegend">
+                <span class="features-legend-title">{{ t('features_legend_title') }}</span>
+                <div class="features-legend-items" id="legendItems"></div>
+                <div class="features-layer-toggles" id="layerToggles">
+                    <button type="button" class="features-layer-btn active" id="toggleRegionsBtn" aria-pressed="true">{{ t('features_layer_regions') }}</button>
+                    <button type="button" class="features-layer-btn active" id="toggleNetworkBtn" aria-pressed="true">{{ t('features_layer_network') }}</button>
+                </div>
+            </div>
+        </div>
+
+        {% if preloaded_start_id and preloaded_end_id %}
+        <div class="sr-only">
+            <h1>{{ t('seo_route_h1', city_a=city_a_name, city_b=city_b_name) }}</h1>
+            <p>{{ t('seo_route_desc', city_a=city_a_name, city_b=city_b_name) }}</p>
         </div>
         {% elif connected_destinations %}
-        <div class="sr-only"
-            style="position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0;">
-            <h1>Trajets en bus au départ de {{ preloaded_stop_name }}</h1>
-            <p>Découvrez les lignes de bus directes (Flixbus, BlaBlaCar Bus) depuis {{ preloaded_stop_name }} vers les
-                destinations suivantes :</p>
+        <div class="sr-only">
+            <h1>{{ t('seo_city_h1', city=preloaded_stop_name) }}</h1>
+            <p>{{ t('seo_city_desc', city=preloaded_stop_name) }}</p>
             <ul>
                 {% for dest in connected_destinations %}
-                <li><a href="{{ dest.url }}">Bus {{ preloaded_stop_name }} - {{ dest.name }}</a></li>
+                <li><a href="{{ dest.url }}">{{ preloaded_stop_name }} — {{ dest.name }}</a></li>
                 {% endfor %}
             </ul>
         </div>
         {% endif %}
-        <footer class="app-footer"
-            style="position: absolute; bottom: 0; padding: 12px; font-size: 11px; pointer-events: none; z-index: 10000;">
-            <p style="margin-bottom: 4px;">{{ t('footer_signature') }}</p>
-            <div class="color-bar-signature" style="max-width: 150px;"></div>
-        </footer>
+
         <nav class="bottom-nav">
             <a class="bottom-nav-item" href="{{ url_for_page('home') }}">
                 <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                    stroke-width="2" viewBox="0 0 24 24" width="24">
+                    stroke-width="2" viewBox="0 0 24 24" width="24" aria-hidden="true">
                     <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
                     <polyline points="9 22 9 12 15 12 15 22"></polyline>
                 </svg>
                 <span>{{ t('nav_home') }}</span>
             </a>
-            <a class="bottom-nav-item" href="{{ url_for_page('planner') }}">
+            <a class="bottom-nav-item active" href="{{ url_for_page('map') }}">
                 <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                    stroke-width="2" viewBox="0 0 24 24" width="24">
-                    <circle cx="6" cy="19" r="3"></circle>
-                    <path d="M9 19h8.5a3.5 3.5 0 1 0 0-7h-11a3.5 3.5 0 1 1 0-7H15"></path>
-                    <circle cx="18" cy="5" r="3"></circle>
+                    stroke-width="2" viewBox="0 0 24 24" width="24" aria-hidden="true">
+                    <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                    <line x1="8" y1="2" x2="8" y2="18"></line>
+                    <line x1="16" y1="6" x2="16" y2="22"></line>
                 </svg>
-                <span>{{ t('nav_itinerary') }}</span>
+                <span>{{ t('nav_map') }}</span>
             </a>
             <a class="bottom-nav-item" href="{{ url_for_page('about') }}">
                 <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"
-                    stroke-width="2" viewBox="0 0 24 24" width="24">
+                    stroke-width="2" viewBox="0 0 24 24" width="24" aria-hidden="true">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="12" x2="12" y1="16" y2="12"></line>
                     <line x1="12" x2="12.01" y1="8" y2="8"></line>
@@ -298,29 +375,34 @@
                 <span>{{ t('nav_info') }}</span>
             </a>
         </nav>
-    </div>
 
-    <div class="toast-container" id="toastContainer"></div>
+        <div class="loading-overlay" id="loadingOverlay">
+            <div class="spinner"></div>
+            <span id="loadingText">{{ t('loading') }}</span>
+        </div>
+
+        <div class="toast-container" id="toastContainer"></div>
+    </div>
 
     <script crossorigin="" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
         src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
     {% if preloaded_stop_id %}
     <script>
-        window.PRELOADED_STOP_ID = "{{ preloaded_stop_id }}";
-        window.PRELOADED_STOP_NAME = "{{ preloaded_stop_name }}";
+        window.PRELOADED_STOP_ID = {{ preloaded_stop_id | tojson }};
+        window.PRELOADED_STOP_NAME = {{ preloaded_stop_name | tojson }};
     </script>
     {% endif %}
     {% if preloaded_start_id and preloaded_end_id %}
     <script>
-        window.PRELOADED_START_ID = "{{ preloaded_start_id }}";
-        window.PRELOADED_END_ID = "{{ preloaded_end_id }}";
-        window.CITY_A_NAME = "{{ city_a_name }}";
-        window.CITY_B_NAME = "{{ city_b_name }}";
+        window.PRELOADED_START_ID = {{ preloaded_start_id | tojson }};
+        window.PRELOADED_END_ID = {{ preloaded_end_id | tojson }};
+        window.CITY_A_NAME = {{ city_a_name | tojson }};
+        window.CITY_B_NAME = {{ city_b_name | tojson }};
     </script>
     {% endif %}
 
-    <script src="{{ url_for('static', filename='map.js') }}"></script>
+    <script src="{{ url_for('static', filename='map.js') }}?v=35" defer></script>
 </body>
 
 </html>

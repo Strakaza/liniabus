@@ -1,51 +1,80 @@
+const DEFAULT_SUPPORTED_LANGS = [
+    'fr', 'en', 'de', 'es', 'it', 'pt', 'nl', 'sq', 'ca', 'hr', 'bg', 'da', 'et', 'fi',
+    'el', 'hu', 'hi', 'lv', 'lt', 'lb', 'mk', 'ro', 'pl', 'cs', 'sk', 'sl', 'sv',
+    'tr', 'uk', 'ru', 'be'
+];
+
+const LANG_NATIVE_NAMES = {
+    fr: 'Français',
+    en: 'English',
+    de: 'Deutsch',
+    es: 'Español',
+    it: 'Italiano',
+    pt: 'Português',
+    nl: 'Nederlands',
+    sq: 'Shqip',
+    ca: 'Català',
+    hr: 'Hrvatski',
+    bg: 'Български',
+    da: 'Dansk',
+    et: 'Eesti',
+    fi: 'Suomi',
+    el: 'Ελληνικά',
+    hu: 'Magyar',
+    hi: 'हिन्दी',
+    lv: 'Latviešu',
+    lt: 'Lietuvių',
+    lb: 'Lëtzebuergesch',
+    mk: 'Македонски',
+    ro: 'Română',
+    pl: 'Polski',
+    cs: 'Čeština',
+    sk: 'Slovenčina',
+    sl: 'Slovenščina',
+    sv: 'Svenska',
+    tr: 'Türkçe',
+    uk: 'Українська',
+    ru: 'Русский',
+    be: 'Беларуская'
+};
+
 const i18n = {
-    currentLang: (function () {
+    currentLang: 'fr',
+    _closeTimer: null,
+
+    get SUPPORTED_LANGS() {
+        return Array.isArray(window.SUPPORTED_LANGS) && window.SUPPORTED_LANGS.length > 0
+            ? window.SUPPORTED_LANGS
+            : DEFAULT_SUPPORTED_LANGS;
+    },
+
+    _detectInitialLang() {
+        const supported = this.SUPPORTED_LANGS;
+        if (window.CURRENT_LANG && supported.includes(window.CURRENT_LANG)) {
+            return window.CURRENT_LANG;
+        }
         try {
-            const path = window.location.pathname || '/';
-            const segments = path.split('/').filter(Boolean);
+            const segments = (window.location.pathname || '/').split('/').filter(Boolean);
             const candidate = segments.length > 0 ? segments[0].toLowerCase() : null;
-            const supported = [
-                'fr', 'en', 'de', 'es', 'pt', 'nl', 'sq', 'ca', 'hr', 'bg', 'da', 'et', 'fi',
-                'el', 'hu', 'hi', 'lv', 'lt', 'lb', 'mk', 'ro', 'pl', 'cs', 'sk', 'sl', 'sv',
-                'tr', 'uk', 'ru', 'be'
-            ];
             if (candidate && supported.includes(candidate)) {
                 return candidate;
             }
         } catch (e) {
             console.warn('i18n: unable to infer lang from URL', e);
         }
-
-        const storedLang = localStorage.getItem('linia_lang');
-        if (storedLang) return storedLang;
-
         try {
-            const browserLang = navigator.language || navigator.userLanguage;
-            if (browserLang) {
-                const shortLang = browserLang.substring(0, 2).toLowerCase();
-                const supported = [
-                    'fr', 'en', 'de', 'es', 'pt', 'nl', 'sq', 'ca', 'hr', 'bg', 'da', 'et', 'fi',
-                    'el', 'hu', 'hi', 'lv', 'lt', 'lb', 'mk', 'ro', 'pl', 'cs', 'sk', 'sl', 'sv',
-                    'tr', 'uk', 'ru', 'be'
-                ];
-                if (supported.includes(shortLang)) {
-                    return shortLang;
-                }
-            }
+            const stored = localStorage.getItem('linia_lang');
+            if (stored && supported.includes(stored)) return stored;
         } catch (e) {
-            console.warn('i18n: unable to infer lang from Browser', e);
+            // ignore storage errors
         }
-
         return 'fr';
-    })(),
-    SUPPORTED_LANGS: [
-        'fr', 'en', 'de', 'es', 'pt', 'nl', 'sq', 'ca', 'hr', 'bg', 'da', 'et', 'fi',
-        'el', 'hu', 'hi', 'lv', 'lt', 'lb', 'mk', 'ro', 'pl', 'cs', 'sk', 'sl', 'sv',
-        'tr', 'uk', 'ru', 'be'
-    ],
+    },
+
     t(key, params = {}) {
         const dict = window.TRANSLATIONS || {};
         let text = dict[key];
+
         if (params.count !== undefined && typeof params.count === 'number') {
             try {
                 const pluralRules = new Intl.PluralRules(this.currentLang);
@@ -57,48 +86,65 @@ const i18n = {
                     text = dict[`${key}_other`];
                 }
             } catch (e) {
-                console.warn('i18n pluralization error:', e);
+                const fallbackKey = params.count === 1 ? `${key}_one` : `${key}_other`;
+                if (dict[fallbackKey]) text = dict[fallbackKey];
             }
         }
-        if (!text) text = dict[key] || key;
+
+        if (text === undefined || text === null) {
+            text = dict[key] !== undefined ? dict[key] : key;
+        }
+
+        let result = String(text);
         Object.keys(params).forEach(p => {
-            const regex = new RegExp(`{${p}}`, 'g');
-            text = text.replace(regex, params[p]);
+            result = result.split(`{${p}}`).join(String(params[p]));
         });
-        return text;
+        return result;
     },
+
     setLang(lang) {
-        if (!this.SUPPORTED_LANGS.includes(lang)) {
+        const supported = this.SUPPORTED_LANGS;
+        if (!supported.includes(lang)) {
             console.error('Linia i18n: Unknown language', lang);
             lang = 'fr';
         }
-        const path = window.location.pathname || '/';
-        const segments = path.split('/').filter(Boolean);
-        const supported = [
-            'fr', 'en', 'de', 'es', 'pt', 'nl', 'sq', 'ca', 'hr', 'bg', 'da', 'et', 'fi',
-            'el', 'hu', 'hi', 'lv', 'lt', 'lb', 'mk', 'ro', 'pl', 'cs', 'sk', 'sl', 'sv',
-            'tr', 'uk', 'ru', 'be'
-        ];
-        let slugParts = segments;
-        if (segments.length > 0 && supported.includes(segments[0])) {
-            slugParts = segments.slice(1);
+
+        try {
+            localStorage.setItem('linia_lang', lang);
+        } catch (e) {
+            // ignore storage errors
         }
-        const slug = slugParts.join('/');
-        let newPath;
-        if (lang === 'fr') {
-            newPath = slug ? `/${slug}` : '/';
-        } else {
-            newPath = slug ? `/${lang}/${slug}` : `/${lang}/`;
+        // Cookie lu par app.py sur "/" afin de respecter le choix explicite (notamment retour au FR)
+        document.cookie = `linia_lang=${encodeURIComponent(lang)}; path=/; max-age=31536000; SameSite=Lax`;
+
+        // Priorité aux balises <link rel="alternate" hreflang="..."> déjà calculées par Flask SSR
+        // (évite les 404 de type /carte -> /en/carte au lieu de /en/map)
+        const altLink = document.querySelector(`link[rel="alternate"][hreflang="${CSS.escape(lang)}"]`);
+        if (altLink && altLink.getAttribute('href')) {
+            try {
+                const targetUrl = new URL(altLink.getAttribute('href'), window.location.origin);
+                const targetPath = targetUrl.pathname + window.location.search;
+                const currentFull = window.location.pathname + window.location.search;
+                if (targetPath !== currentFull) {
+                    window.location.href = targetPath;
+                    return;
+                }
+            } catch (e) {
+                console.warn('i18n: invalid hreflang URL', e);
+            }
         }
-        localStorage.setItem('linia_lang', lang);
-        if (newPath !== path) {
-            window.location.pathname = newPath;
+
+        // Repli (ex. page 404 sans hreflang) : accueil dans la langue choisie
+        const fallbackPath = lang === 'fr' ? '/' : `/${lang}/`;
+        if (fallbackPath !== window.location.pathname) {
+            window.location.href = fallbackPath;
         } else {
             this.currentLang = lang;
             this.translatePage();
             document.dispatchEvent(new CustomEvent('linia-lang-changed', { detail: lang }));
         }
     },
+
     translatePage() {
         document.querySelectorAll('[data-i18n]').forEach(el => {
             const key = el.getAttribute('data-i18n');
@@ -114,72 +160,226 @@ const i18n = {
         });
         document.documentElement.lang = this.currentLang;
     },
+
     init() {
-        if (window.CURRENT_LANG && window.CURRENT_LANG !== this.currentLang) {
-            this.currentLang = window.CURRENT_LANG;
-            localStorage.setItem("linia_lang", window.CURRENT_LANG);
-        } else if (!this.SUPPORTED_LANGS.includes(this.currentLang)) {
-            this.currentLang = 'fr';
-            localStorage.setItem('linia_lang', 'fr');
+        this.currentLang = this._detectInitialLang();
+        try {
+            localStorage.setItem('linia_lang', this.currentLang);
+        } catch (e) {
+            // ignore
         }
         this.addSwitcher();
         this.translatePage();
     },
+
     addSwitcher() {
         document.addEventListener('click', (e) => {
             const btn = e.target.closest('.lang-switcher-btn');
             if (btn) {
                 e.preventDefault();
                 e.stopPropagation();
-                this.toggleMenu(btn);
+                this.toggleMenu();
                 return;
             }
             if (!e.target.closest('.lang-menu')) {
                 this.closeMenu();
             }
         }, true);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                this.closeMenu();
+            }
+        });
     },
-    toggleMenu(btn) {
-        let menu = document.getElementById('langMenu');
-        let overlay = document.getElementById('langOverlay');
-        if (menu) {
+
+    toggleMenu() {
+        if (this._closeTimer) {
+            clearTimeout(this._closeTimer);
+            this._closeTimer = null;
+        }
+        const existingMenu = document.getElementById('langMenu');
+        if (existingMenu && existingMenu.classList.contains('show')) {
             this.closeMenu();
             return;
         }
-        overlay = document.createElement('div');
+        if (existingMenu) existingMenu.remove();
+        const existingOverlay = document.getElementById('langOverlay');
+        if (existingOverlay) existingOverlay.remove();
+
+        const overlay = document.createElement('div');
         overlay.id = 'langOverlay';
         overlay.className = 'lang-modal-overlay';
-        overlay.onclick = () => this.closeMenu();
+        overlay.addEventListener('click', () => this.closeMenu());
         document.body.appendChild(overlay);
-        menu = document.createElement('div');
+
+        const menu = document.createElement('div');
         menu.id = 'langMenu';
         menu.className = 'lang-menu lang-modal';
+        menu.setAttribute('role', 'dialog');
+        menu.setAttribute('aria-modal', 'true');
+        menu.setAttribute('aria-label', this.t('change_lang'));
+
+        const header = document.createElement('div');
+        header.className = 'lang-modal-header';
+
+        const title = document.createElement('span');
+        title.className = 'lang-modal-title';
+        title.textContent = this.t('change_lang');
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'lang-modal-close';
+        closeBtn.setAttribute('aria-label', this.t('btn_close'));
+        closeBtn.textContent = '×';
+        closeBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.closeMenu();
+        });
+
+        header.appendChild(title);
+        header.appendChild(closeBtn);
+        menu.appendChild(header);
+
+        const grid = document.createElement('div');
+        grid.className = 'lang-modal-grid';
+
         this.SUPPORTED_LANGS.forEach(lang => {
             const option = document.createElement('button');
+            option.type = 'button';
             option.className = `lang-option ${lang === this.currentLang ? 'active' : ''}`;
-            option.innerHTML = `<span>${lang.toUpperCase()}</span>`;
-            option.onclick = (e) => {
+            option.setAttribute('lang', lang);
+
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'lang-option-name';
+            nameSpan.textContent = LANG_NATIVE_NAMES[lang] || lang.toUpperCase();
+
+            const codeSpan = document.createElement('span');
+            codeSpan.className = 'lang-option-code';
+            codeSpan.textContent = lang.toUpperCase();
+
+            option.appendChild(nameSpan);
+            option.appendChild(codeSpan);
+            option.addEventListener('click', (e) => {
                 e.stopPropagation();
                 this.setLang(lang);
                 this.closeMenu();
-            };
-            menu.appendChild(option);
+            });
+            grid.appendChild(option);
         });
+
+        menu.appendChild(grid);
         document.body.appendChild(menu);
         requestAnimationFrame(() => {
             overlay.classList.add('show');
             menu.classList.add('show');
         });
     },
+
     closeMenu() {
         const menu = document.getElementById('langMenu');
         const overlay = document.getElementById('langOverlay');
+        if (!menu && !overlay) return;
         if (menu) menu.classList.remove('show');
         if (overlay) overlay.classList.remove('show');
-        setTimeout(() => {
-            if (menu) menu.remove();
-            if (overlay) overlay.remove();
+        if (this._closeTimer) clearTimeout(this._closeTimer);
+        this._closeTimer = setTimeout(() => {
+            const m = document.getElementById('langMenu');
+            const o = document.getElementById('langOverlay');
+            if (m && !m.classList.contains('show')) m.remove();
+            if (o && !o.classList.contains('show')) o.remove();
+            this._closeTimer = null;
         }, 300);
     }
 };
-document.addEventListener('DOMContentLoaded', () => i18n.init());
+
+const LiniaTheme = {
+    STORAGE_KEY: 'linia_theme',
+
+    getTheme() {
+        return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    },
+
+    _syncMetaAndButtons(theme) {
+        const isDark = theme === 'dark';
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            meta.setAttribute('content', isDark ? '#131528' : '#414283');
+        }
+        const label = isDark ? i18n.t('theme_light') : i18n.t('theme_dark');
+        document.querySelectorAll('.theme-toggle-btn').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(isDark));
+            btn.setAttribute('aria-label', label);
+            btn.setAttribute('title', label);
+        });
+    },
+
+    setTheme(theme, persist = true) {
+        const next = theme === 'dark' ? 'dark' : 'light';
+        if (next === 'dark') {
+            document.documentElement.setAttribute('data-theme', 'dark');
+        } else {
+            document.documentElement.removeAttribute('data-theme');
+        }
+        if (persist) {
+            try {
+                localStorage.setItem(this.STORAGE_KEY, next);
+            } catch (e) {
+                // ignore storage errors
+            }
+        }
+        this._syncMetaAndButtons(next);
+        document.dispatchEvent(new CustomEvent('linia-theme-changed', { detail: { theme: next } }));
+    },
+
+    toggle() {
+        this.setTheme(this.getTheme() === 'dark' ? 'light' : 'dark', true);
+    },
+
+    init() {
+        let initial = this.getTheme();
+        try {
+            const saved = localStorage.getItem(this.STORAGE_KEY);
+            if (saved === 'dark' || saved === 'light') {
+                initial = saved;
+            }
+        } catch (e) {
+            // ignore
+        }
+        this.setTheme(initial, false);
+
+        document.addEventListener('click', (e) => {
+            const btn = e.target.closest('.theme-toggle-btn');
+            if (!btn) return;
+            e.preventDefault();
+            this.toggle();
+        });
+
+        document.addEventListener('linia-lang-changed', () => {
+            this._syncMetaAndButtons(this.getTheme());
+        });
+
+        if (window.matchMedia) {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            const onMediaChange = (ev) => {
+                try {
+                    const saved = localStorage.getItem(this.STORAGE_KEY);
+                    if (saved === 'dark' || saved === 'light') return;
+                } catch (e) {
+                    // ignore
+                }
+                this.setTheme(ev.matches ? 'dark' : 'light', false);
+            };
+            if (typeof mq.addEventListener === 'function') {
+                mq.addEventListener('change', onMediaChange);
+            }
+        }
+    }
+};
+
+window.LiniaTheme = LiniaTheme;
+
+document.addEventListener('DOMContentLoaded', () => {
+    i18n.init();
+    LiniaTheme.init();
+});

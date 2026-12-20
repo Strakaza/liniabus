@@ -1,68 +1,173 @@
-import os
-import sqlite3
-import logging
+# -*- coding: utf-8 -*-
+"""Serveur Flask principal de Linia : routage multilingue SSR, SEO, API GTFS et sécurité."""
+
+import itertools
 import json
-from flask import Flask, jsonify, render_template, request, send_from_directory, redirect, url_for, Response, abort
-from flask_cors import CORS
-from flask_talisman import Talisman
+import logging
+import math
+import os
+from pathlib import Path
+import random
+import re
+import sqlite3
+import threading
+import unicodedata
+from contextlib import closing
+from datetime import date, timedelta
+from xml.sax.saxutils import escape as xml_escape
+
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory
 from flask_caching import Cache
+from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from flask_talisman import Talisman
 from werkzeug.middleware.proxy_fix import ProxyFix
-import traceback
-from contextlib import closing
-import unicodedata
 
-# --- CHARGEMENT DES TRADUCTIONS (FORCED RELOAD) ---
+from config_data import (
+    BASE_URL,
+    DEFAULT_LANG,
+    DEFAULT_OPERATOR_STYLE,
+    LANDING_BG_CITIES,
+    OG_LOCALES,
+    OPERATORS,
+    SEARCH_SYNONYMS,
+    SEO_CONFIG,
+    SITEMAP_TOP_ROUTE_HUBS,
+    SUPPORTED_LANGS,
+    TOP_HUBS,
+    URL_SLUGS,
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GTFS_DATA_PATH = os.path.join(BASE_DIR, "output_gtfs", "unified")
+TRANSLATIONS_PATH = os.path.join(BASE_DIR, "translations.json")
+
+# --- CHARGEMENT DES TRADUCTIONS ---
 try:
-    with open('translations.json', 'r', encoding='utf-8') as f:
+    with open(TRANSLATIONS_PATH, "r", encoding="utf-8") as f:
         TRANSLATIONS = json.load(f)
 except Exception as e:
-    print(f"Erreur de chargement du fichier de traduction JSON: {e}")
-    TRANSLATIONS = {"fr": {}}
-
-GTFS_DATA_PATH = os.path.join("output_gtfs", "unified")
-
-from config_data import TOP_HUBS, BASE_URL, SUPPORTED_LANGS, DEFAULT_LANG, OG_LOCALES, URL_SLUGS, SEARCH_SYNONYMS, SEO_CONFIG
+    logging.error(f"Erreur de chargement du fichier de traduction JSON ({TRANSLATIONS_PATH}): {e}")
+    TRANSLATIONS = {DEFAULT_LANG: {}}
 
 app = Flask(__name__)
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 86400
+
+# ProxyFix appliqué avant les extensions dépendant de l'IP / du schéma
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+
 cors_origins = ["https://liniabus.eu", "https://www.liniabus.eu"]
 koyeb_public_domain = os.environ.get("KOYEB_PUBLIC_DOMAIN", "").strip()
 if koyeb_public_domain:
     cors_origins.append(f"https://{koyeb_public_domain}")
-CORS(app, resources={r"/api/*": {"origins": cors_origins}}) # Allowed origins for API
+CORS(app, resources={r"/api/*": {"origins": cors_origins}})
 
 # Rate Limiting
 limiter = Limiter(
     get_remote_address,
     app=app,
     default_limits=["10000 per day", "1000 per hour"],
-    storage_uri="memory://"
+    storage_uri="memory://",
 )
 
-img_src_origins = ["'self'", "data:", "blob:", "https://*.mapbox.com", "https://liniabus.eu", "https://www.liniabus.eu", "https://*.tile.openstreetmap.org", "https://tile.openstreetmap.org", "https://*.basemaps.cartocdn.com"]
+img_src_origins = [
+    "'self'",
+    "data:",
+    "blob:",
+    "https://liniabus.eu",
+    "https://www.liniabus.eu",
+    "https://*.tile.openstreetmap.org",
+    "https://tile.openstreetmap.org",
+]
 if koyeb_public_domain:
     img_src_origins.append(f"https://{koyeb_public_domain}")
 
 csp = {
-    'default-src': "'self'",
-    'script-src': ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://api.mapbox.com", "https://cdn.jsdelivr.net", "https://unpkg.com", "https://cdnjs.cloudflare.com"],
-    'style-src': ["'self'", "'unsafe-inline'", "https://api.mapbox.com", "https://fonts.googleapis.com", "https://cdn.jsdelivr.net", "https://unpkg.com"],
-    'img-src': img_src_origins,
-    'font-src': ["'self'", "https://fonts.gstatic.com", "https://cdn.jsdelivr.net"],
-    'connect-src': ["'self'", "https://api.mapbox.com", "https://events.mapbox.com", "https://unpkg.com", "https://router.project-osrm.org", "https://cdnjs.cloudflare.com"],
-    'worker-src': ["'self'", "blob:"],
-    'child-src': ["'self'", "blob:"],
+    "default-src": "'self'",
+    "script-src": [
+        "'self'",
+        "'unsafe-inline'",
+        "https://cdn.jsdelivr.net",
+        "https://unpkg.com",
+    ],
+    "style-src": [
+        "'self'",
+        "'unsafe-inline'",
+        "https://fonts.googleapis.com",
+        "https://cdn.jsdelivr.net",
+        "https://unpkg.com",
+    ],
+    "img-src": img_src_origins,
+    "font-src": ["'self'", "https://fonts.gstatic.com", "https://cdn.jsdelivr.net"],
+    "connect-src": [
+        "'self'",
+        "https://unpkg.com",
+        "https://router.project-osrm.org",
+    ],
+    "worker-src": ["'self'", "blob:"],
+    "child-src": ["'self'", "blob:"],
 }
 Talisman(app, content_security_policy=csp, force_https=False)
 
-cache = Cache(app, config={'CACHE_TYPE': 'SimpleCache', 'CACHE_DEFAULT_TIMEOUT': 3600})
+cache = Cache(
+    app,
+    config={
+        "CACHE_TYPE": "SimpleCache",
+        "CACHE_DEFAULT_TIMEOUT": 3600,
+        "CACHE_THRESHOLD": 5000,
+    },
+)
 
 log_level_str = os.environ.get("LOG_LEVEL", "INFO").upper()
 log_level = getattr(logging, log_level_str, logging.INFO)
 app.logger.setLevel(log_level)
 
-app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+BAD_BOTS = (
+    "semrushbot", "ahrefsbot", "mj12bot", "dotbot",
+    "petalbot", "rogerbot", "blexbot", "megaindex",
+    "yandex", "barkrowler", "serpstatbot", "backlinksextendedbot",
+)
+
+BOT_KEYWORDS = (
+    "bot", "spider", "crawl", "google", "bing", "yandex", "slurp", "ahrefs", "petalbot", "duckduckgo",
+)
+
+SPECIAL_CHAR_MAP = str.maketrans({
+    "İ": "i", "I": "i", "ı": "i",
+    "Ł": "l", "ł": "l",
+    "Ø": "o", "ø": "o",
+    "Đ": "d", "đ": "d",
+    "ß": "ss",
+    "Æ": "ae", "æ": "ae",
+    "Œ": "oe", "œ": "oe",
+})
+
+ROUTE_SEPARATORS = {
+    "fr": "-vers-", "en": "-to-", "de": "-nach-", "es": "-a-",
+    "it": "-verso-", "pt": "-para-", "nl": "-naar-", "pl": "-do-",
+    "cs": "-do-", "hu": "-ba-", "ro": "-spre-", "bg": "-do-",
+    "ru": "-v-", "tr": "-a-", "uk": "-v-", "sv": "-till-",
+    "da": "-til-", "fi": "-naan-", "no": "-til-", "el": "-pros-",
+    "hr": "-do-", "sr": "-do-", "sk": "-do-", "sl": "-v-",
+    "et": "-sse-", "lv": "-uz-", "lt": "-i-", "ca": "-a-",
+    "sq": "-ne-", "lb": "-op-", "mk": "-do-", "hi": "-to-",
+    "be": "-u-",
+}
+
+ALL_ROUTE_SEPARATORS = list(dict.fromkeys(ROUTE_SEPARATORS.values()))
+
+# Table de préfixes -> operator_id construite depuis OPERATORS (plus long préfixe en premier)
+_OPERATOR_PREFIXES = sorted(
+    [(pref, op_id) for op_id, cfg in OPERATORS.items() for pref in cfg.get("prefixes", [])],
+    key=lambda x: len(x[0]),
+    reverse=True,
+)
+
+
+def _sanitize_log(value: str) -> str:
+    return str(value).replace("\r", "").replace("\n", "")
+
 
 @app.before_request
 def handle_redirection():
@@ -75,11 +180,6 @@ def handle_redirection():
         new_url = request.url.replace(host, "www.liniabus.eu", 1)
         return redirect(new_url, code=301)
 
-BAD_BOTS = [
-    'semrushbot', 'ahrefsbot', 'mj12bot', 'dotbot', 
-    'petalbot', 'rogerbot', 'blexbot', 'megaindex', 
-    'yandex', 'barkrowler', 'serpstatbot', 'backlinksextendedbot'
-]
 
 @app.before_request
 def block_bad_bots():
@@ -87,62 +187,396 @@ def block_bad_bots():
     if any(bot in user_agent for bot in BAD_BOTS):
         abort(403)
 
+
 @app.before_request
 def log_request_info():
     if request.method == "HEAD" or request.path.startswith("/static/"):
         return
 
-    referer = request.referrer or "Direct / Inconnu"
+    referer = _sanitize_log(request.referrer or "Direct / Inconnu")
     if "liniabus.eu" in referer:
         referer = "Navigation interne"
 
-    user_agent = request.headers.get("User-Agent", "Inconnu")
-    user_agent = user_agent.replace('\n', '').replace('\r', '') # Prevent Log Forging
+    user_agent = _sanitize_log(request.headers.get("User-Agent", "Inconnu"))
     ua_lower = user_agent.lower()
-    bot_keywords = ['bot', 'spider', 'crawl', 'google', 'bing', 'yandex', 'slurp', 'ahrefs', 'petalbot']
-    is_bot = any(keyword in ua_lower for keyword in bot_keywords)
+    is_bot = any(keyword in ua_lower for keyword in BOT_KEYWORDS)
     visitor_tag = "[🤖 BOT]" if is_bot else "[👤 USER]"
 
-
-    search_query = request.args.get('query') or request.args.get('q') or ""
+    search_query = _sanitize_log(request.args.get("query") or request.args.get("q") or "")
     query_log = f" | Query: '{search_query}'" if search_query else ""
+    safe_path = _sanitize_log(request.path)
+
+    app.logger.info(f"{visitor_tag} [{request.method}] {safe_path}{query_log} | Prov: {referer} | UA: {user_agent}")
 
 
-    app.logger.info(f"{visitor_tag} [{request.method}] {request.path}{query_log} | Prov: {referer} | UA: {user_agent}")
+def normalize_search_text(text: str) -> str:
+    if not text:
+        return ""
+    s = str(text).translate(SPECIAL_CHAR_MAP).lower()
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"[\s\-_/'()]+", " ", s)
+    return s.strip()
 
 
-def get_operator_from_id(item_id):
-    if item_id is None or not isinstance(item_id, str): return "unknown"
-    if item_id.startswith("FLX-") or item_id.startswith("FLX_"): return "flixbus"
-    if item_id.startswith("BLA-") or item_id.startswith("BLA_"): return "blablacar_bus"
-    return "unknown"
+def simple_slugify(text: str) -> str:
+    if not text:
+        return ""
+    s = str(text).translate(SPECIAL_CHAR_MAP).lower()
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"[^a-z0-9]+", "-", s)
+    return s.strip("-")
 
-def get_db():
-    db_path = os.path.join(GTFS_DATA_PATH, "gtfs.sqlite")
-    conn = sqlite3.connect(db_path)
+
+def get_operator_from_id(item_id: str | None) -> str:
+    if not item_id or not isinstance(item_id, str):
+        return "other"
+    for pref, op_id in _OPERATOR_PREFIXES:
+        if item_id.startswith(pref):
+            return op_id
+    return "other"
+
+
+def _db_file_path() -> str:
+    return os.path.join(GTFS_DATA_PATH, "gtfs.sqlite")
+
+
+def get_db() -> sqlite3.Connection:
+    db_path = _db_file_path()
+    # Mode lecture seule + immutable avec URI portable (Linux, macOS, Windows, chemins avec espaces)
+    db_uri = f"{Path(db_path).resolve().as_uri()}?mode=ro&immutable=1"
+    conn = sqlite3.connect(db_uri, uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 
-def simple_slugify(text):
-    if not text:
-        return ""
-    text = str(text).replace('İ', 'i').replace('I', 'i').replace('ı', 'i').lower()
-    text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('utf-8')
-    text = text.replace(' ', '-').replace("'", "-")
-    return text.strip('-')
 
-def find_city_by_slug(slug_input):
-    slug_input = slug_input.lower()
+# --- INDEX MÉMOIRE LÉGER DES ARRÊTS, HUBS & SYNONYMES (RECHARGÉ SI LA BDD CHANGE) ---
+
+_INDEX_LOCK = threading.Lock()
+_STOP_INDEX_CACHE: dict | None = None
+_STOP_INDEX_MTIME: float | None = None
+
+# Pré-normalisation des synonymes une seule fois au chargement du module
+_NORMALIZED_SYNONYMS: list[tuple[str, list[str]]] = []
+for _syn_key, _syn_val in SEARCH_SYNONYMS.items():
+    _norm_k = normalize_search_text(_syn_key)
+    if not _norm_k:
+        continue
+    _targets = _syn_val if isinstance(_syn_val, list) else [_syn_val]
+    _norm_targets = [normalize_search_text(t) for t in _targets if normalize_search_text(t)]
+    if _norm_targets:
+        _NORMALIZED_SYNONYMS.append((_norm_k, _norm_targets))
+
+
+def _pt_in_ring(x: float, y: float, ring: list) -> bool:
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _pt_in_geojson_geom(lon: float, lat: float, geom: dict) -> bool:
+    gtype = geom.get("type")
+    coords = geom.get("coordinates", [])
+    if gtype == "Polygon":
+        return bool(coords) and _pt_in_ring(lon, lat, coords[0]) and not any(_pt_in_ring(lon, lat, h) for h in coords[1:])
+    if gtype == "MultiPolygon":
+        for poly in coords:
+            if poly and _pt_in_ring(lon, lat, poly[0]) and not any(_pt_in_ring(lon, lat, h) for h in poly[1:]):
+                return True
+    return False
+
+
+def _pt_seg_dist_sq(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    dx = bx - ax
+    dy = by - ay
+    denom = dx * dx + dy * dy
+    if denom == 0.0:
+        return (px - ax) ** 2 + (py - ay) ** 2
+    t = ((px - ax) * dx + (py - ay) * dy) / denom
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    cx = ax + t * dx
+    cy = ay + t * dy
+    return (px - cx) ** 2 + (py - cy) ** 2
+
+
+def _assign_stop_regions(stops_list: list[dict]) -> None:
+    """Associe chaque ville à sa région européenne (NUTS-2 + Ukraine/Moldavie/Bosnie/Andorre/Biélorussie)."""
+    geojson_path = os.path.join(BASE_DIR, "static", "europe_regions.geojson")
+    if not os.path.exists(geojson_path):
+        for s in stops_list:
+            s["region_id"] = None
+        return
+
+    try:
+        with open(geojson_path, "r", encoding="utf-8") as f:
+            gj = json.load(f)
+    except Exception as e:
+        app.logger.warning(f"Impossible de charger europe_regions.geojson : {e}")
+        for s in stops_list:
+            s["region_id"] = None
+        return
+
+    regions = []
+    for ft in gj.get("features", []):
+        geom = ft.get("geometry") or {}
+        rid = (ft.get("properties") or {}).get("id")
+        if not rid:
+            continue
+        rings = []
+        if geom.get("type") == "Polygon" and geom.get("coordinates"):
+            rings = [geom["coordinates"][0]]
+        elif geom.get("type") == "MultiPolygon":
+            rings = [poly[0] for poly in geom.get("coordinates", []) if poly]
+        if not rings:
+            continue
+        xs = [c[0] for r in rings for c in r]
+        ys = [c[1] for r in rings for c in r]
+        regions.append((min(xs), max(xs), min(ys), max(ys), rid, geom, rings))
+
+    # Tolérance côtière (~0.22° ≈ 18-24 km) mesurée au plus proche segment du contour simplifié
+    coast_pad = 0.22
+    coast_pad_sq = coast_pad * coast_pad
+
+    for s in stops_list:
+        lat = s.get("stop_lat")
+        lon = s.get("stop_lon")
+        if lat is None or lon is None:
+            s["region_id"] = None
+            continue
+
+        matched_rid = None
+        for x0, x1, y0, y1, rid, geom, _ in regions:
+            if x0 <= lon <= x1 and y0 <= lat <= y1 and _pt_in_geojson_geom(lon, lat, geom):
+                matched_rid = rid
+                break
+
+        if matched_rid is None:
+            best_d_sq = coast_pad_sq
+            for x0, x1, y0, y1, rid, _, rings in regions:
+                if (x0 - coast_pad) <= lon <= (x1 + coast_pad) and (y0 - coast_pad) <= lat <= (y1 + coast_pad):
+                    for ring in rings:
+                        n = len(ring)
+                        for i in range(n - 1):
+                            ax, ay = ring[i][0], ring[i][1]
+                            bx, by = ring[i + 1][0], ring[i + 1][1]
+                            d_sq = _pt_seg_dist_sq(lon, lat, ax, ay, bx, by)
+                            if d_sq < best_d_sq:
+                                best_d_sq = d_sq
+                                matched_rid = rid
+
+        s["region_id"] = matched_rid
+
+
+def _load_stop_index() -> dict:
+    global _STOP_INDEX_CACHE, _STOP_INDEX_MTIME
+    db_path = _db_file_path()
+    try:
+        mtime = os.path.getmtime(db_path)
+    except OSError:
+        return {
+            "stops_by_id": {},
+            "stops_by_slug": {},
+            "stops_list": [],
+            "hub_key_to_stop": {},
+            "stop_id_to_hub_key": {},
+            "has_operator_col": False,
+            "has_stop_count_col": False,
+            "has_days_mask_col": False,
+            "has_trip_schedule_cols": False,
+            "has_direct_links": False,
+            "has_line_changes": False,
+            "feed_min_date": None,
+            "feed_max_date": None,
+            "bitset_days": 0,
+            "built_at": None,
+            "has_prev_snapshot": False,
+            "active_operator_ids": [],
+        }
+
+    if _STOP_INDEX_CACHE is not None and _STOP_INDEX_MTIME == mtime:
+        return _STOP_INDEX_CACHE
+
+    with _INDEX_LOCK:
+        if _STOP_INDEX_CACHE is not None and _STOP_INDEX_MTIME == mtime:
+            return _STOP_INDEX_CACHE
+
+        stops_by_id: dict[str, dict] = {}
+        stops_by_slug: dict[str, dict] = {}
+        stops_by_search: dict[str, dict] = {}
+        stops_list: list[dict] = []
+
+        with closing(get_db()) as conn:
+            stop_cols = {r[1] for r in conn.execute("PRAGMA table_info(stops)").fetchall()}
+            route_cols = {r[1] for r in conn.execute("PRAGMA table_info(routes)").fetchall()}
+            trip_cols = {r[1] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+
+            has_slug_col = "stop_slug" in stop_cols and "stop_name_search" in stop_cols
+            select_sql = (
+                "SELECT stop_id, stop_name, stop_lat, stop_lon, stop_slug, stop_name_search FROM stops"
+                if has_slug_col
+                else "SELECT stop_id, stop_name, stop_lat, stop_lon FROM stops"
+            )
+
+            for row in conn.execute(select_sql):
+                sid = row["stop_id"]
+                sname = row["stop_name"] or ""
+                sslug = row["stop_slug"] if has_slug_col else simple_slugify(sname)
+                ssearch = row["stop_name_search"] if has_slug_col else normalize_search_text(sname)
+                entry = {
+                    "stop_id": sid,
+                    "stop_name": sname,
+                    "stop_lat": float(row["stop_lat"]) if row["stop_lat"] is not None else None,
+                    "stop_lon": float(row["stop_lon"]) if row["stop_lon"] is not None else None,
+                    "stop_slug": sslug,
+                    "stop_name_search": ssearch,
+                }
+                stops_by_id[sid] = entry
+                if sslug and sslug not in stops_by_slug:
+                    stops_by_slug[sslug] = entry
+                if ssearch and ssearch not in stops_by_search:
+                    stops_by_search[ssearch] = entry
+                stops_list.append(entry)
+
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            has_operator_col = "operator_id" in route_cols
+            has_stop_count_col = "stop_count" in trip_cols
+            has_days_mask_col = "days_mask" in trip_cols
+            has_trip_schedule_cols = "avg_daily_departures" in trip_cols and "valid_from" in trip_cols
+            has_direct_links = "direct_links" in tables
+            has_line_changes = "line_changes" in tables
+
+            meta_map: dict[str, str] = {}
+            if "metadata" in tables:
+                for mrow in conn.execute("SELECT key, value FROM metadata").fetchall():
+                    meta_map[mrow[0]] = mrow[1]
+
+            active_operator_ids: list[str] = []
+            if has_operator_col:
+                raw_ops = [
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT DISTINCT operator_id FROM routes WHERE operator_id IS NOT NULL"
+                    ).fetchall()
+                    if r[0]
+                ]
+                active_operator_ids = sorted(
+                    raw_ops,
+                    key=lambda op: (
+                        -(OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("priority", 0)),
+                        OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("name", op),
+                    ),
+                )
+
+        _assign_stop_regions(stops_list)
+
+        # Résolution dynamique des TOP_HUBS contre la BDD réelle (zéro UUID cassé !)
+        hub_key_to_stop: dict[str, dict] = {}
+        stop_id_to_hub_key: dict[str, str] = {}
+        for hub_key, hub_data in TOP_HUBS.items():
+            canonical = hub_data.get("canonical_name") or hub_data.get("name", "")
+            cand_slug = simple_slugify(canonical)
+            cand_search = normalize_search_text(canonical)
+
+            resolved = (
+                stops_by_id.get(f"CITY_{cand_slug}")
+                or stops_by_id.get(f"CITY_{hub_key}")
+                or stops_by_slug.get(cand_slug)
+                or stops_by_search.get(cand_search)
+                or stops_by_id.get(f"CITY_{cand_slug}-airport")
+            )
+            if not resolved and hub_data.get("id"):
+                resolved = stops_by_id.get(hub_data["id"])
+
+            if resolved:
+                hub_key_to_stop[hub_key] = resolved
+                if resolved["stop_id"] not in stop_id_to_hub_key:
+                    stop_id_to_hub_key[resolved["stop_id"]] = hub_key
+
+        index = {
+            "stops_by_id": stops_by_id,
+            "stops_by_slug": stops_by_slug,
+            "stops_list": stops_list,
+            "hub_key_to_stop": hub_key_to_stop,
+            "stop_id_to_hub_key": stop_id_to_hub_key,
+            "has_operator_col": has_operator_col,
+            "has_stop_count_col": has_stop_count_col,
+            "has_days_mask_col": has_days_mask_col,
+            "has_trip_schedule_cols": has_trip_schedule_cols,
+            "has_direct_links": has_direct_links,
+            "has_line_changes": has_line_changes,
+            "feed_min_date": meta_map.get("feed_min_date"),
+            "feed_max_date": meta_map.get("feed_max_date"),
+            "bitset_days": int(meta_map.get("bitset_days", "0") or 0),
+            "built_at": meta_map.get("built_at"),
+            "has_prev_snapshot": meta_map.get("has_prev_snapshot") == "1",
+            "active_operator_ids": active_operator_ids,
+        }
+        _STOP_INDEX_CACHE = index
+        _STOP_INDEX_MTIME = mtime
+        app.logger.info(
+            f"Index GTFS chargé en mémoire : {len(stops_list)} villes, "
+            f"{len(hub_key_to_stop)}/{len(TOP_HUBS)} hubs résolus."
+        )
+        return index
+
+
+def find_city_by_slug(slug_input: str) -> tuple[str | None, dict | None]:
+    slug_norm = slug_input.lower().strip()
+    idx = _load_stop_index()
     for internal_key, data in TOP_HUBS.items():
         slugs = data.get("slugs", {})
-        if slug_input in slugs.values() or slug_input == internal_key:
-            return internal_key, data
+        if slug_norm == internal_key or slug_norm in slugs.values():
+            resolved_stop = idx["hub_key_to_stop"].get(internal_key)
+            if resolved_stop:
+                return internal_key, {
+                    "id": resolved_stop["stop_id"],
+                    "name": data.get("name") or resolved_stop["stop_name"],
+                    "canonical_name": resolved_stop["stop_name"],
+                    "slugs": slugs,
+                }
+            return None, None
     return None, None
+
+
+def try_find_stop_by_slug(slug: str) -> dict | None:
+    slug_norm = slug.lower().strip()
+    idx = _load_stop_index()
+    stop = idx["stops_by_slug"].get(slug_norm)
+    if not stop:
+        return None
+    return {
+        "id": stop["stop_id"],
+        "name": stop["stop_name"],
+        "canonical_name": stop["stop_name"],
+        "slugs": {"default": stop["stop_slug"]},
+    }
+
+
+def resolve_city_slug(slug: str) -> tuple[str | None, dict | None, bool]:
+    """Résout un slug de ville : retourne (hub_key, city_info, is_generic_city)."""
+    hub_key, city_info = find_city_by_slug(slug)
+    if city_info:
+        return hub_key, city_info, False
+    generic = try_find_stop_by_slug(slug)
+    if generic:
+        return None, generic, True
+    return None, None, False
+
 
 def get_translated_slug(page_key: str, lang: str) -> str:
     if page_key in URL_SLUGS:
         return URL_SLUGS[page_key].get(lang, URL_SLUGS[page_key].get("en", page_key))
     return page_key
+
 
 def normalize_lang(lang_code: str | None) -> str:
     if not lang_code:
@@ -150,39 +584,71 @@ def normalize_lang(lang_code: str | None) -> str:
     lang_code = lang_code.lower()
     return lang_code if lang_code in SUPPORTED_LANGS else DEFAULT_LANG
 
-def get_route_separator(lang_code: str) -> str:
-    separators = {
-        "fr": "-vers-", "en": "-to-", "de": "-nach-", "es": "-a-", 
-        "it": "-verso-", "pt": "-para-", "nl": "-naar-", "pl": "-do-",
-        "cs": "-do-", "hu": "-ba-", "ro": "-spre-", "bg": "-do-",
-        "ru": "-v-", "tr": "-a-", "uk": "-v-", "sv": "-till-",
-        "da": "-til-", "fi": "-naan-", "no": "-til-", "el": "-pros-",
-        "hr": "-do-", "sr": "-do-", "sk": "-do-", "sl": "-v-",
-        "et": "-sse-", "lv": "-uz-", "lt": "-i-"
-    }
-    return separators.get(lang_code, "-to-")
 
-def parse_route_slug(slug: str):
-    separators = [
-        "-vers-", "-to-", "-nach-", "-a-", "-verso-", "-para-", "-naar-", 
-        "-do-", "-ba-", "-spre-", "-v-", "-till-", "-til-", "-naan-", "-pros-", "-sse-", "-uz-", "-i-"
-    ]
-    for sep in separators:
-        if sep in slug:
-            parts = slug.split(sep)
-            if len(parts) == 2:
-                return parts[0], parts[1], sep
+def get_route_separator(lang_code: str) -> str:
+    return ROUTE_SEPARATORS.get(lang_code, "-to-")
+
+
+def parse_route_slug(slug: str, lang_code: str | None = None):
+    """Analyse un slug 'ville-a-<sep>-ville-b' en vérifiant que les deux villes existent réellement."""
+    current_lang = normalize_lang(lang_code)
+    preferred_sep = get_route_separator(current_lang)
+    seps_to_try = [preferred_sep] + [s for s in ALL_ROUTE_SEPARATORS if s != preferred_sep]
+
+    for sep in seps_to_try:
+        if sep not in slug:
+            continue
+        # Teste toutes les positions possibles du séparateur (gère ex. madrid-a-a-coruna)
+        start = 0
+        while True:
+            pos = slug.find(sep, start)
+            if pos == -1:
+                break
+            part_a = slug[:pos]
+            part_b = slug[pos + len(sep) :]
+            start = pos + 1
+            if not part_a or not part_b:
+                continue
+            _, city_a, _ = resolve_city_slug(part_a)
+            if not city_a:
+                continue
+            _, city_b, _ = resolve_city_slug(part_b)
+            if city_b and city_a["id"] != city_b["id"]:
+                return part_a, part_b, sep
     return None, None, None
 
-def build_lang_urls(page_key: str, path_slug: str | None = None) -> dict:
-    urls = {}
-    is_city_page = (page_key == "city")
-    city_data = None
-    if is_city_page and path_slug:
-        city_data = TOP_HUBS.get(path_slug)
+
+def translate_text(lang: str, key: str, **t_kwargs) -> str:
+    dict_lang = TRANSLATIONS.get(lang) or {}
+    fallback_fr = TRANSLATIONS.get(DEFAULT_LANG) or {}
+    fallback_en = TRANSLATIONS.get("en") or {}
+
+    lookup_key = key
+    if "count" in t_kwargs:
+        count = t_kwargs["count"]
+        plural_key = f"{key}_one" if count == 1 else f"{key}_other"
+        if plural_key in dict_lang or plural_key in fallback_fr or plural_key in fallback_en:
+            lookup_key = plural_key
+
+    text = dict_lang.get(lookup_key)
+    if text is None:
+        text = fallback_fr.get(lookup_key)
+    if text is None:
+        text = fallback_en.get(lookup_key)
+    if text is None:
+        text = dict_lang.get(key) or fallback_fr.get(key) or fallback_en.get(key) or key
+
+    for k, v in t_kwargs.items():
+        text = text.replace(f"{{{k}}}", str(v))
+    return text
+
+
+def build_lang_urls(page_key: str, path_slug: str | None = None) -> dict[str, str]:
+    urls: dict[str, str] = {}
+    is_city_page = page_key == "city"
+    city_data = TOP_HUBS.get(path_slug) if (is_city_page and path_slug) else None
 
     for lang in SUPPORTED_LANGS:
-        current_slug = None
         if is_city_page and city_data:
             local_slug = city_data["slugs"].get(lang, city_data["slugs"].get("default"))
             current_slug = f"bus/{local_slug}"
@@ -191,16 +657,21 @@ def build_lang_urls(page_key: str, path_slug: str | None = None) -> dict:
         else:
             current_slug = get_translated_slug(page_key, lang)
 
-        prefix = f"{BASE_URL}"
-        if lang != "fr":
-            prefix += f"/{lang}"
+        prefix = BASE_URL if lang == DEFAULT_LANG else f"{BASE_URL}/{lang}"
         if current_slug and current_slug != "home":
             urls[lang] = f"{prefix}/{current_slug}"
         else:
             urls[lang] = f"{prefix}/"
 
-    urls["x-default"] = BASE_URL + "/"
+    urls["x-default"] = urls.get("en", urls.get(DEFAULT_LANG, BASE_URL + "/"))
     return urls
+
+
+def get_og_locales(lang: str) -> tuple[str | None, list[str]]:
+    og_locale = OG_LOCALES.get(lang, OG_LOCALES.get(DEFAULT_LANG))
+    og_locale_alternates = [OG_LOCALES[l] for l in SUPPORTED_LANGS if l in OG_LOCALES and l != lang]
+    return og_locale, og_locale_alternates
+
 
 def get_seo_meta(page_key: str, lang: str, path_slug: str | None = None) -> dict:
     lang = normalize_lang(lang)
@@ -211,10 +682,11 @@ def get_seo_meta(page_key: str, lang: str, path_slug: str | None = None) -> dict
     current_url = lang_urls.get(lang, BASE_URL + "/")
 
     title = lang_conf.get("title", "Linia")
-    description = lang_conf.get("description", "Linia - Visualisation et planification de lignes de bus longue distance en Europe.")
-
-    og_locale = OG_LOCALES.get(lang, OG_LOCALES.get(DEFAULT_LANG))
-    og_locale_alternates = [OG_LOCALES[l] for l in SUPPORTED_LANGS if l in OG_LOCALES and l != lang]
+    description = lang_conf.get(
+        "description",
+        "Linia — Carte interactive des bus directs longue distance en Europe.",
+    )
+    og_locale, og_locale_alternates = get_og_locales(lang)
 
     return {
         "page_title": title,
@@ -228,128 +700,423 @@ def get_seo_meta(page_key: str, lang: str, path_slug: str | None = None) -> dict
         "hreflang_urls": lang_urls,
     }
 
+
 def get_structured_data(page_key: str, lang: str, current_url: str) -> str | None:
     data = []
     if page_key == "home":
-        data.append({"@context": "https://schema.org", "@type": "Organization", "name": "Linia", "url": BASE_URL + "/", "logo": BASE_URL + "/static/logo.png"})
+        data.append({
+            "@context": "https://schema.org",
+            "@type": "Organization",
+            "name": "Linia",
+            "url": BASE_URL + "/",
+            "logo": BASE_URL + "/static/logo.png",
+        })
+        prefix = BASE_URL if lang == DEFAULT_LANG else f"{BASE_URL}/{lang}"
         data.append({
             "@context": "https://schema.org",
             "@type": "WebSite",
-            "name": "Linia - Bus Route Planner",
+            "name": "Linia - European Direct Bus Map",
             "url": BASE_URL + "/",
             "potentialAction": {
                 "@type": "SearchAction",
-                "target": BASE_URL + "/" + get_translated_slug("planner", lang) + "?q={search_term_string}",
+                "target": f"{prefix}/{get_translated_slug('map', lang)}?q={{search_term_string}}",
                 "query-input": "required name=search_term_string",
             },
         })
-    if page_key == "planner":
+    if page_key == "map":
         data.append({
-            "@context": "https://schema.org", "@type": "Trip", "name": "European bus itinerary planner",
-            "description": "Interactive tool to plan multi-step bus itineraries across Europe using FlixBus and BlaBlaCar routes.",
-            "url": current_url, "provider": {"@type": "Organization", "name": "Linia", "url": BASE_URL + "/"},
+            "@context": "https://schema.org",
+            "@type": "WebApplication",
+            "name": "Linia",
+            "description": "Interactive European direct bus map by travel time, with travel date, weekend, round-trip, and multi-origin filters, plus two-city direct meeting point explorer.",
+            "url": current_url,
+            "applicationCategory": "TravelApplication",
+            "provider": {"@type": "Organization", "name": "Linia", "url": BASE_URL + "/"},
             "areaServed": {"@type": "AdministrativeArea", "name": "Europe"},
         })
-    if page_key == "about" and lang == "fr":
+    if page_key == "about":
         data.append({
             "@context": "https://schema.org",
             "@type": "FAQPage",
             "mainEntity": [
-                {"@type": "Question", "name": "Linia est-il gratuit ?", "acceptedAnswer": {"@type": "Answer", "text": "Oui, l'outil est entièrement gratuit et sans publicité."}},
-                {"@type": "Question", "name": "Quels sont les pays couverts par Linia ?", "acceptedAnswer": {"@type": "Answer", "text": "Linia couvre principalement l'Europe : France, Allemagne, Espagne, Italie, Benelux, et d'autres pays européens desservis par FlixBus et BlaBlaCar Bus."}},
-                {"@type": "Question", "name": "À quelle fréquence les données sont-elles mises à jour ?", "acceptedAnswer": {"@type": "Answer", "text": "Les données GTFS sont mises à jour le premier jour de chaque mois."}},
-                {"@type": "Question", "name": "Comment signaler une erreur ou proposer une amélioration ?", "acceptedAnswer": {"@type": "Answer", "text": "Vous pouvez ouvrir une issue sur le dépôt GitHub du projet ou contacter le développeur via contact@liniabus.eu"}},
+                {
+                    "@type": "Question",
+                    "name": translate_text(lang, "faq_free_q"),
+                    "acceptedAnswer": {"@type": "Answer", "text": translate_text(lang, "faq_free_a")},
+                },
+                {
+                    "@type": "Question",
+                    "name": translate_text(lang, "faq_countries_q"),
+                    "acceptedAnswer": {"@type": "Answer", "text": translate_text(lang, "faq_countries_a")},
+                },
+                {
+                    "@type": "Question",
+                    "name": translate_text(lang, "faq_update_q"),
+                    "acceptedAnswer": {"@type": "Answer", "text": translate_text(lang, "faq_update_a")},
+                },
             ],
         })
-    if page_key in {"home", "map", "planner", "about", "legal"}:
+    if page_key in {"home", "map", "about", "legal"}:
         items = [{"@type": "ListItem", "position": 1, "name": "Linia", "item": BASE_URL + "/"}]
         if page_key != "home":
-            name_map = {"map": "Map", "planner": "Planner", "about": "About", "legal": "Legal"}
-            items.append({"@type": "ListItem", "position": 2, "name": name_map.get(page_key, page_key.title()), "item": current_url})
+            name_map = {"map": "Map", "about": "About", "legal": "Legal"}
+            items.append({
+                "@type": "ListItem",
+                "position": 2,
+                "name": name_map.get(page_key, page_key.title()),
+                "item": current_url,
+            })
         data.append({"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": items})
 
-    if not data: return None
-    try: return json.dumps(data, ensure_ascii=False)
-    except Exception: return None
+    if not data:
+        return None
+    try:
+        return json.dumps(data, ensure_ascii=False)
+    except Exception:
+        return None
+
 
 # --- REQUÊTES BDD GTFS ---
 
-def get_stop_info_and_routes(stop_id_input):
+
+def get_stop_info_and_routes(stop_id_input: str) -> dict:
     try:
+        idx = _load_stop_index()
+        s_id = str(stop_id_input)
         with closing(get_db()) as conn:
-            s_id = str(stop_id_input)
-            stop_row = conn.execute("SELECT stop_id, stop_name, stop_lat, stop_lon FROM stops WHERE stop_id = ?", (s_id,)).fetchone()
-            
+            stop_row = conn.execute(
+                "SELECT stop_id, stop_name, stop_lat, stop_lon FROM stops WHERE stop_id = ?",
+                (s_id,),
+            ).fetchone()
+
             if not stop_row:
                 return {"error": f"L'arrêt avec l'ID '{s_id}' n'a pas été trouvé."}
-                
+
             stop_details = {
-                "stop_id": stop_row['stop_id'],
-                "stop_name": stop_row['stop_name'] or '',
-                "stop_lat": stop_row['stop_lat'],
-                "stop_lon": stop_row['stop_lon']
+                "stop_id": stop_row["stop_id"],
+                "stop_name": stop_row["stop_name"] or "",
+                "stop_lat": float(stop_row["stop_lat"]) if stop_row["stop_lat"] is not None else None,
+                "stop_lon": float(stop_row["stop_lon"]) if stop_row["stop_lon"] is not None else None,
             }
-            
-            query = """
-                SELECT DISTINCT
+
+            op_expr = "COALESCE(r.operator_id, '') as operator_id" if idx["has_operator_col"] else "'' as operator_id"
+            count_expr = (
+                "t.stop_count as stop_count"
+                if idx["has_stop_count_col"]
+                else "(SELECT COUNT(*) FROM stop_times WHERE trip_id = t.trip_id) as stop_count"
+            )
+            non_terminus_filter = (
+                "CAST(st.stop_sequence AS INTEGER) < t.stop_count"
+                if idx["has_stop_count_col"]
+                else "EXISTS (SELECT 1 FROM stop_times st2 WHERE st2.trip_id = st.trip_id AND CAST(st2.stop_sequence AS INTEGER) > CAST(st.stop_sequence AS INTEGER))"
+            )
+            days_expr = "COALESCE(t.days_mask, 127) as days_mask" if idx.get("has_days_mask_col") else "127 as days_mask"
+            if idx.get("has_trip_schedule_cols"):
+                sched_expr = (
+                    "COALESCE(t.departures_per_week, 0) as departures_per_week, "
+                    "COALESCE(t.avg_daily_departures, 0) as avg_daily_departures, "
+                    "t.first_departure_min, t.last_departure_min, COALESCE(t.is_seasonal, 0) as is_seasonal"
+                )
+                order_expr = "departures_per_week DESC, stop_count DESC"
+            else:
+                sched_expr = (
+                    "0 as departures_per_week, 0 as avg_daily_departures, "
+                    "NULL as first_departure_min, NULL as last_departure_min, 0 as is_seasonal"
+                )
+                order_expr = "stop_count DESC"
+
+            query = f"""
+                SELECT
                     t.trip_id,
                     t.route_id,
+                    MIN(CAST(st.stop_sequence AS INTEGER)) as origin_seq,
                     COALESCE(t.trip_headsign, '') as trip_headsign,
                     COALESCE(r.route_long_name, '') as route_long_name,
                     COALESCE(r.route_short_name, '') as route_short_name,
-                    (SELECT COUNT(*) FROM stop_times WHERE trip_id = t.trip_id) as stop_count
+                    {op_expr},
+                    {count_expr},
+                    {days_expr},
+                    {sched_expr}
                 FROM stop_times st
                 JOIN trips t ON st.trip_id = t.trip_id
                 JOIN routes r ON t.route_id = r.route_id
                 WHERE st.stop_id = ?
-                ORDER BY stop_count DESC
+                  AND {non_terminus_filter}
+                GROUP BY t.trip_id
+                ORDER BY {order_expr}
             """
             routes_cursor = conn.execute(query, (s_id,))
             passing_routes = []
             seen_routes = set()
-            
+            trip_origin_seq: dict[str, int] = {}
+
             for row in routes_cursor:
-                route_id = row['route_id']
-                headsign = row['trip_headsign']
-                long_name = row['route_long_name']
-                short_name = row['route_short_name']
-                display_name = headsign if headsign else long_name
-                display_name = display_name if display_name else (short_name or 'Itinéraire sans nom')
-                operator = get_operator_from_id(route_id)
-                
+                route_id = row["route_id"]
+                headsign = row["trip_headsign"]
+                long_name = row["route_long_name"]
+                short_name = row["route_short_name"]
+                display_name = headsign or long_name or short_name or "Itinéraire sans nom"
+                operator = row["operator_id"] or get_operator_from_id(route_id)
+
                 uniq_key = (route_id, display_name, operator)
                 if uniq_key not in seen_routes:
                     seen_routes.add(uniq_key)
+                    t_id = row["trip_id"]
+                    trip_origin_seq[t_id] = int(row["origin_seq"])
                     passing_routes.append({
-                        "trip_id": row['trip_id'],
+                        "trip_id": t_id,
                         "route_id": route_id,
                         "display_name": display_name,
-                        "operator": operator
+                        "operator": operator,
+                        "departures_per_week": round(float(row["departures_per_week"]), 1) if row["departures_per_week"] else 0.0,
+                        "avg_daily_departures": round(float(row["avg_daily_departures"]), 1) if row["avg_daily_departures"] else 0.0,
+                        "first_departure_min": int(row["first_departure_min"]) if row["first_departure_min"] is not None else None,
+                        "last_departure_min": int(row["last_departure_min"]) if row["last_departure_min"] is not None else None,
+                        "days_mask": int(row["days_mask"]) if row["days_mask"] is not None else 127,
+                        "is_seasonal": bool(row["is_seasonal"]),
+                        "origin": "",
+                        "terminus": "",
+                        "all_stops": [],
+                        "stops_count": 0,
+                        "downstream_stops": [],
+                        "downstream_count": 0,
                     })
 
+            # Charge en une passe tous les arrêts de chaque ligne complète (amont + aval)
+            if trip_origin_seq:
+                t_ids = list(trip_origin_seq.keys())
+                all_by_trip: dict[str, list[str]] = {t_id: [] for t_id in t_ids}
+                downstream_by_trip: dict[str, list[str]] = {t_id: [] for t_id in t_ids}
+                chunk_size = 400
+                for start in range(0, len(t_ids), chunk_size):
+                    chunk = t_ids[start : start + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    ds_rows = conn.execute(
+                        f"""
+                        SELECT st.trip_id, CAST(st.stop_sequence AS INTEGER) as seq, s.stop_name
+                        FROM stop_times st
+                        JOIN stops s ON st.stop_id = s.stop_id
+                        WHERE st.trip_id IN ({placeholders})
+                        ORDER BY st.trip_id, seq
+                        """,
+                        chunk,
+                    )
+                    for ds_r in ds_rows:
+                        tid = ds_r["trip_id"]
+                        sname = ds_r["stop_name"] or ""
+                        if not sname:
+                            continue
+                        if not all_by_trip[tid] or all_by_trip[tid][-1] != sname:
+                            all_by_trip[tid].append(sname)
+                        if ds_r["seq"] > trip_origin_seq[tid]:
+                            if not downstream_by_trip[tid] or downstream_by_trip[tid][-1] != sname:
+                                downstream_by_trip[tid].append(sname)
+
+                filtered_routes = []
+                for route_entry in passing_routes:
+                    tid = route_entry["trip_id"]
+                    ds_list = downstream_by_trip.get(tid, [])
+                    all_list = all_by_trip.get(tid, [])
+                    if not ds_list or len(all_list) < 2:
+                        continue
+                    route_entry["origin"] = all_list[0]
+                    route_entry["terminus"] = all_list[-1]
+                    route_entry["all_stops"] = all_list
+                    route_entry["stops_count"] = len(all_list)
+                    route_entry["downstream_stops"] = ds_list
+                    route_entry["downstream_count"] = len(ds_list)
+                    filtered_routes.append(route_entry)
+                passing_routes = filtered_routes
+
             if not passing_routes:
-                return { "stop_info": stop_details, "routes": [], "message": "Aucun itinéraire pour cet arrêt." }
-            return { "stop_info": stop_details, "routes": passing_routes }
-            
+                return {"stop_info": stop_details, "routes": [], "message": "Aucun itinéraire pour cet arrêt."}
+            return {"stop_info": stop_details, "routes": passing_routes}
+
     except Exception as e:
         app.logger.error(f"SQL Error in get_stop_info: {e}")
         return {"error": "Erreur serveur lors de la récupération des données GTFS."}
 
-def get_trip_details_and_shape(trip_id_input):
+
+def _parse_iso_date(raw: str | None) -> date | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if len(raw) != 10:
+        return None
     try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def _date_offset_in_feed(idx: dict, raw_date: str | None) -> tuple[int | None, str | None]:
+    """Valide une date ISO contre [feed_min_date, feed_max_date] et retourne (offset, erreur)."""
+    if not raw_date:
+        return None, None
+    dt = _parse_iso_date(raw_date)
+    if dt is None:
+        return None, "Format de date invalide (attendu YYYY-MM-DD)."
+    min_d = _parse_iso_date(idx.get("feed_min_date"))
+    max_d = _parse_iso_date(idx.get("feed_max_date"))
+    if min_d is None or max_d is None:
+        return None, None
+    if dt < min_d or dt > max_d:
+        return None, f"Date hors validité GTFS ({min_d.isoformat()} → {max_d.isoformat()})."
+    return (dt - min_d).days, None
+
+
+def _blob_has_offset(blob: bytes | None, offset: int) -> bool:
+    if not blob or offset < 0:
+        return False
+    byte_i = offset >> 3
+    if byte_i >= len(blob):
+        return False
+    return bool((blob[byte_i] >> (offset & 7)) & 1)
+
+
+def _get_upcoming_weekends(idx: dict) -> list[tuple[str, str]]:
+    """Retourne tous les week-ends (ven→dim, ou sam→dim pour le samedi en cours) dans la validité du GTFS."""
+    min_d = _parse_iso_date(idx.get("feed_min_date"))
+    max_d = _parse_iso_date(idx.get("feed_max_date"))
+    if min_d is None or max_d is None:
+        return []
+    ref = max(date.today(), min_d)
+    if ref > max_d:
+        return []
+
+    weekends: list[tuple[str, str]] = []
+    wd = ref.weekday()
+    if wd == 5:  # Samedi en cours : sam -> dim, puis vendredis suivants
+        sat_ret = ref + timedelta(days=1)
+        if sat_ret <= max_d:
+            weekends.append((ref.isoformat(), sat_ret.isoformat()))
+        first_fri = ref + timedelta(days=6)
+    elif wd == 6:  # Dimanche : vendredi suivant
+        first_fri = ref + timedelta(days=5)
+    else:  # Lundi..Vendredi : vendredi à venir
+        first_fri = ref + timedelta(days=(4 - wd))
+
+    cur_fri = first_fri
+    while cur_fri + timedelta(days=2) <= max_d:
+        if cur_fri >= min_d:
+            weekends.append((cur_fri.isoformat(), (cur_fri + timedelta(days=2)).isoformat()))
+        cur_fri += timedelta(days=7)
+
+    return weekends
+
+
+def _get_upcoming_weekend_dates(idx: dict) -> tuple[str, str] | None:
+    """Retourne (depart_iso, retour_iso) du prochain week-end dans la validité du GTFS."""
+    wks = _get_upcoming_weekends(idx)
+    return wks[0] if wks else None
+
+
+def _resolve_weekend_param(idx: dict, weekend: bool | str | None) -> tuple[tuple[str, str] | None, str | None]:
+    """Résout weekend=True (prochain week-end) ou weekend='YYYY-MM-DD' (date de départ choisie)."""
+    if not weekend:
+        return None, None
+    if weekend is True or str(weekend).strip().lower() in {"1", "true", "yes"}:
+        wk = _get_upcoming_weekend_dates(idx)
+        if wk is None:
+            return None, "Aucun week-end disponible dans la période de validité GTFS."
+        return wk, None
+
+    dep_d = _parse_iso_date(str(weekend).strip())
+    if dep_d is None:
+        return None, "Date de week-end invalide (attendu YYYY-MM-DD)."
+    min_d = _parse_iso_date(idx.get("feed_min_date"))
+    max_d = _parse_iso_date(idx.get("feed_max_date"))
+    if min_d is None or max_d is None:
+        return None, "Validité GTFS indisponible."
+    if dep_d.weekday() == 4:
+        ret_d = dep_d + timedelta(days=2)
+    elif dep_d.weekday() == 5:
+        ret_d = dep_d + timedelta(days=1)
+    else:
+        return None, "Un week-end doit débuter un vendredi ou un samedi."
+    if dep_d < min_d or ret_d > max_d:
+        return None, f"Week-end hors validité GTFS ({min_d.isoformat()} → {max_d.isoformat()})."
+    return (dep_d.isoformat(), ret_d.isoformat()), None
+
+
+def _get_feed_meta_public(idx: dict) -> dict:
+    weekends = _get_upcoming_weekends(idx)
+    first_wk = weekends[0] if weekends else None
+    raw_min = _parse_iso_date(idx.get("feed_min_date"))
+    raw_max = _parse_iso_date(idx.get("feed_max_date"))
+    today_d = date.today()
+    effective_min = raw_min
+    if raw_min and raw_max and today_d > raw_min:
+        effective_min = min(today_d, raw_max)
+    return {
+        "min_date": effective_min.isoformat() if effective_min else idx.get("feed_min_date"),
+        "max_date": idx.get("feed_max_date"),
+        "built_at": idx.get("built_at"),
+        "has_prev_snapshot": bool(idx.get("has_prev_snapshot")),
+        "weekend_depart": first_wk[0] if first_wk else None,
+        "weekend_return": first_wk[1] if first_wk else None,
+        "weekends": [{"depart": d, "return": r} for d, r in weekends],
+    }
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
+
+
+def get_trip_details_and_shape(trip_id_input: str) -> dict:
+    try:
+        idx = _load_stop_index()
+        t_id = str(trip_id_input)
+        op_expr = "COALESCE(r.operator_id, '') as operator_id" if idx["has_operator_col"] else "'' as operator_id"
+        days_expr = "COALESCE(t.days_mask, 127) as days_mask" if idx.get("has_days_mask_col") else "127 as days_mask"
+        sched_expr = (
+            "t.valid_from, t.valid_to, t.avg_daily_departures, t.departures_per_week, "
+            "t.first_departure_min, t.last_departure_min, COALESCE(t.is_seasonal, 0) as is_seasonal"
+            if idx.get("has_trip_schedule_cols")
+            else "NULL as valid_from, NULL as valid_to, NULL as avg_daily_departures, NULL as departures_per_week, "
+                 "NULL as first_departure_min, NULL as last_departure_min, 0 as is_seasonal"
+        )
+
         with closing(get_db()) as conn:
-            t_id = str(trip_id_input)
-            trip_row = conn.execute("SELECT trip_id, shape_id, route_id FROM trips WHERE trip_id = ?", (t_id,)).fetchone()
-            
+            trip_row = conn.execute(
+                f"""
+                SELECT
+                    t.trip_id,
+                    t.shape_id,
+                    t.route_id,
+                    COALESCE(t.trip_headsign, '') as trip_headsign,
+                    COALESCE(r.route_long_name, '') as route_long_name,
+                    COALESCE(r.route_short_name, '') as route_short_name,
+                    {op_expr},
+                    {days_expr},
+                    {sched_expr}
+                FROM trips t
+                LEFT JOIN routes r ON t.route_id = r.route_id
+                WHERE t.trip_id = ?
+                """,
+                (t_id,),
+            ).fetchone()
+
             if not trip_row:
-                return {"error": f"Voyage non trouvé."}
-                
-            shape_id = trip_row['shape_id']
-            operator = get_operator_from_id(trip_row['route_id']) # Utilise route_id pour déterminer l'opérateur
-            
+                return {"error": "Voyage non trouvé."}
+
+            shape_id = trip_row["shape_id"]
+            operator = trip_row["operator_id"] or get_operator_from_id(trip_row["route_id"])
+            display_name = (
+                trip_row["trip_headsign"]
+                or trip_row["route_long_name"]
+                or trip_row["route_short_name"]
+                or ""
+            )
+
             stops_query = """
-                SELECT 
-                    s.stop_id, s.stop_name, s.stop_lat, s.stop_lon, st.stop_sequence, st.arrival_time
+                SELECT
+                    s.stop_id, s.stop_name, s.stop_lat, s.stop_lon, st.stop_sequence, st.arrival_time, st.departure_time
                 FROM stop_times st
                 JOIN stops s ON st.stop_id = s.stop_id
                 WHERE st.trip_id = ?
@@ -358,99 +1125,183 @@ def get_trip_details_and_shape(trip_id_input):
             ordered_stops = []
             for row in conn.execute(stops_query, (t_id,)):
                 ordered_stops.append({
-                    "stop_id": row['stop_id'],
-                    "stop_name": row['stop_name'] or '',
-                    "stop_lat": row['stop_lat'],
-                    "stop_lon": row['stop_lon'],
-                    "arrival_time": row['arrival_time']
+                    "stop_id": row["stop_id"],
+                    "stop_name": row["stop_name"] or "",
+                    "stop_lat": float(row["stop_lat"]) if row["stop_lat"] is not None else None,
+                    "stop_lon": float(row["stop_lon"]) if row["stop_lon"] is not None else None,
+                    "arrival_time": row["arrival_time"],
+                    "departure_time": row["departure_time"],
                 })
-                
+
             trip_shape_points = []
             if shape_id:
-                shape_query = "SELECT shape_pt_lat, shape_pt_lon FROM shapes WHERE shape_id = ? ORDER BY CAST(shape_pt_sequence AS INTEGER)"
+                shape_query = """
+                    SELECT shape_pt_lat, shape_pt_lon
+                    FROM shapes
+                    WHERE shape_id = ?
+                    ORDER BY shape_pt_sequence
+                """
                 for row in conn.execute(shape_query, (str(shape_id),)):
-                    trip_shape_points.append([row['shape_pt_lat'], row['shape_pt_lon']])
-            
+                    if row["shape_pt_lat"] is not None and row["shape_pt_lon"] is not None:
+                        trip_shape_points.append([float(row["shape_pt_lat"]), float(row["shape_pt_lon"])])
+
+            combined_days_mask = int(trip_row["days_mask"]) if trip_row["days_mask"] is not None else 127
+            valid_from = trip_row["valid_from"]
+            valid_to = trip_row["valid_to"]
+            avg_daily = float(trip_row["avg_daily_departures"]) if trip_row["avg_daily_departures"] is not None else None
+            per_week = float(trip_row["departures_per_week"]) if trip_row["departures_per_week"] is not None else None
+            first_dep = int(trip_row["first_departure_min"]) if trip_row["first_departure_min"] is not None else None
+            last_dep = int(trip_row["last_departure_min"]) if trip_row["last_departure_min"] is not None else None
+            is_seasonal = bool(trip_row["is_seasonal"])
+
+            if idx.get("has_days_mask_col") and trip_row["route_id"]:
+                extra_cols = (
+                    ", valid_from, valid_to, avg_daily_departures, departures_per_week, "
+                    "first_departure_min, last_departure_min, is_seasonal"
+                    if idx.get("has_trip_schedule_cols")
+                    else ""
+                )
+                sib_rows = conn.execute(
+                    f"""
+                    SELECT days_mask{extra_cols}
+                    FROM trips
+                    WHERE route_id = ? AND COALESCE(trip_headsign, '') = ?
+                    """,
+                    (trip_row["route_id"], trip_row["trip_headsign"] or ""),
+                ).fetchall()
+                if len(sib_rows) > 1:
+                    agg = 0
+                    sum_daily = 0.0
+                    sum_week = 0.0
+                    all_seasonal = True
+                    for mr in sib_rows:
+                        if mr["days_mask"] is not None:
+                            agg |= int(mr["days_mask"])
+                        if idx.get("has_trip_schedule_cols"):
+                            if mr["valid_from"] and (not valid_from or mr["valid_from"] < valid_from):
+                                valid_from = mr["valid_from"]
+                            if mr["valid_to"] and (not valid_to or mr["valid_to"] > valid_to):
+                                valid_to = mr["valid_to"]
+                            if mr["avg_daily_departures"] is not None:
+                                sum_daily = max(sum_daily, float(mr["avg_daily_departures"]))
+                            if mr["departures_per_week"] is not None:
+                                sum_week = max(sum_week, float(mr["departures_per_week"]))
+                            if mr["first_departure_min"] is not None:
+                                f_m = int(mr["first_departure_min"])
+                                first_dep = f_m if first_dep is None else min(first_dep, f_m)
+                            if mr["last_departure_min"] is not None:
+                                l_m = int(mr["last_departure_min"])
+                                last_dep = l_m if last_dep is None else max(last_dep, l_m)
+                            if not mr["is_seasonal"]:
+                                all_seasonal = False
+                    if agg > 0:
+                        combined_days_mask = agg
+                    if idx.get("has_trip_schedule_cols"):
+                        avg_daily = round(sum_daily, 1) if sum_daily else avg_daily
+                        per_week = round(sum_week, 1) if sum_week else per_week
+                        is_seasonal = all_seasonal
+
             return {
                 "trip_id": t_id,
+                "display_name": display_name,
                 "stops": ordered_stops,
                 "shape_points": trip_shape_points,
-                "operator": operator
+                "operator": operator,
+                "days_mask": combined_days_mask,
+                "valid_from": valid_from,
+                "valid_to": valid_to,
+                "avg_daily_departures": avg_daily,
+                "departures_per_week": per_week,
+                "first_departure_min": first_dep,
+                "last_departure_min": last_dep,
+                "is_seasonal": is_seasonal,
             }
     except Exception as e:
         app.logger.error(f"SQL Error in get_trip_details: {e}")
         return {"error": "Erreur serveur lors de la récupération des données de voyage."}
 
-def try_find_stop_by_slug(slug):
-    try:
-        with closing(get_db()) as conn:
-            cursor = conn.execute("SELECT stop_id, stop_name FROM stops")
-            for row in cursor:
-                if simple_slugify(row['stop_name']) == slug:
-                    return {
-                        "id": row['stop_id'],
-                        "name": row['stop_name'],
-                        "slugs": {"default": slug} 
-                    }
-    except Exception as e:
-        app.logger.error(f"Erreur recherche dynamique slug: {e}")
-    return None
 
-def get_ssr_connected_stops(stop_id, current_lang, source_slug=None):
-    """Récupère les villes connectées pour le maillage SEO. Transforme les liens en A vers B."""
+def get_ssr_connected_stops(stop_id: str, current_lang: str, source_slug: str | None = None) -> list[dict]:
+    """Récupère les villes connectées en direct pour le maillage interne SEO (A vers B)."""
+    idx = _load_stop_index()
+    stop_id_str = str(stop_id)
+
     if not source_slug:
-        for hub_key, hub_data in TOP_HUBS.items():
-            if str(hub_data["id"]) == str(stop_id):
-                source_slug = hub_data["slugs"].get(current_lang, hub_data["slugs"].get("default"))
-                break
-        if not source_slug:
-            with closing(get_db()) as conn:
-                row = conn.execute("SELECT stop_name FROM stops WHERE stop_id = ?", (str(stop_id),)).fetchone()
-                if row: source_slug = simple_slugify(row['stop_name'])
-                else: source_slug = "depart"
+        hub_key = idx["stop_id_to_hub_key"].get(stop_id_str)
+        if hub_key:
+            hub_data = TOP_HUBS[hub_key]
+            source_slug = hub_data["slugs"].get(current_lang, hub_data["slugs"].get("default"))
+        elif stop_id_str in idx["stops_by_id"]:
+            source_slug = idx["stops_by_id"][stop_id_str]["stop_slug"]
+        else:
+            source_slug = "depart"
 
     try:
-        query = """
-            SELECT DISTINCT s.stop_id, s.stop_name
-            FROM stop_times st1
-            JOIN stop_times st2 ON st1.trip_id = st2.trip_id
-            JOIN stops s ON st2.stop_id = s.stop_id
-            WHERE st1.stop_id = ? AND st2.stop_id != ?
-            ORDER BY s.stop_name
-            LIMIT 80
-        """
         with closing(get_db()) as conn:
-            cursor = conn.execute(query, (str(stop_id), str(stop_id)))
+            if idx.get("has_direct_links"):
+                cursor = conn.execute(
+                    """
+                    SELECT dl.dest_stop_id AS stop_id, s.stop_name
+                    FROM direct_links dl
+                    JOIN stops s ON dl.dest_stop_id = s.stop_id
+                    WHERE dl.origin_stop_id = ?
+                    GROUP BY dl.dest_stop_id
+                    ORDER BY MAX(dl.departures_per_week) DESC, s.stop_name
+                    LIMIT 80
+                    """,
+                    (stop_id_str,),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    SELECT DISTINCT s.stop_id, s.stop_name
+                    FROM stop_times st1
+                    JOIN stop_times st2 ON st1.trip_id = st2.trip_id
+                    JOIN stops s ON st2.stop_id = s.stop_id
+                    WHERE st1.stop_id = ? AND st2.stop_id != ?
+                      AND CAST(st1.stop_sequence AS INTEGER) < CAST(st2.stop_sequence AS INTEGER)
+                    ORDER BY s.stop_name
+                    LIMIT 80
+                    """,
+                    (stop_id_str, stop_id_str),
+                )
             results = []
             sep = get_route_separator(current_lang)
+            prefix = BASE_URL if current_lang == DEFAULT_LANG else f"{BASE_URL}/{current_lang}"
+
             for row in cursor:
-                s_id = row['stop_id']
-                s_name = row['stop_name'] or ''
-                city_slug = None
-                # Cherche slug traduit si top hub
-                for hub_key, hub_data in TOP_HUBS.items():
-                    if str(hub_data["id"]) == str(s_id):
-                        city_slug = hub_data["slugs"].get(current_lang, hub_data["slugs"].get("default"))
-                        break
+                s_id = row["stop_id"]
+                s_name = row["stop_name"] or ""
+                hub_key = idx["stop_id_to_hub_key"].get(s_id)
+                if hub_key:
+                    hub_data = TOP_HUBS[hub_key]
+                    city_slug = hub_data["slugs"].get(current_lang, hub_data["slugs"].get("default"))
+                else:
+                    stop_entry = idx["stops_by_id"].get(s_id)
+                    city_slug = stop_entry["stop_slug"] if stop_entry else simple_slugify(s_name)
+
                 if not city_slug:
-                    city_slug = simple_slugify(s_name)
-                
-                prefix = f"{BASE_URL}"
-                if current_lang != "fr":
-                    prefix += f"/{current_lang}"
-                
-                link_url = f"{prefix}/bus/{source_slug}{sep}{city_slug}"
-                results.append({"name": s_name, "url": link_url})
+                    continue
+                results.append({"name": s_name, "url": f"{prefix}/bus/{source_slug}{sep}{city_slug}"})
             return results
     except Exception as e:
         app.logger.error(f"Erreur SSR connected_stops : {e}")
         return []
 
+
 # --- RENDU DE PAGE ---
 
-def _render_page(page_key: str, lang_code: str | None, template_name: str, path_slug: str | None = None, **kwargs):
+
+def _render_page(
+    page_key: str,
+    lang_code: str | None,
+    template_name: str,
+    path_slug: str | None = None,
+    robots_meta: str = "index,follow",
+    **kwargs,
+):
     current_lang = normalize_lang(lang_code)
-    
+
     if "seo_meta_override" in kwargs:
         seo_meta = kwargs.pop("seo_meta_override")
         structured_jsonld = None
@@ -461,81 +1312,124 @@ def _render_page(page_key: str, lang_code: str | None, template_name: str, path_
         )
 
     def translate(key, **t_kwargs):
-        # On utilise le dictionnaire global en mémoire RAM (ultra rapide)
-        dict_lang = TRANSLATIONS.get(current_lang, TRANSLATIONS.get('fr', {}))
-        
-        if 'count' in t_kwargs:
-            count = t_kwargs['count']
-            plural_key = f"{key}_one" if count == 1 else f"{key}_other"
-            if plural_key in dict_lang:
-                key = plural_key
-                
-        text = dict_lang.get(key, key)
-        for k, v in t_kwargs.items():
-            text = text.replace(f"{{{k}}}", str(v))
-        return text
+        return translate_text(current_lang, key, **t_kwargs)
 
     def get_url(page_key_target):
+        if page_key_target == "features":
+            page_key_target = "map"
         if page_key_target == "home":
-            return "/" if current_lang == "fr" else f"/{current_lang}/"
+            return "/" if current_lang == DEFAULT_LANG else f"/{current_lang}/"
         slug = get_translated_slug(page_key_target, current_lang)
-        return f"/{slug}" if current_lang == "fr" else f"/{current_lang}/{slug}"
+        return f"/{slug}" if current_lang == DEFAULT_LANG else f"/{current_lang}/{slug}"
 
-    dict_lang = TRANSLATIONS.get(current_lang, TRANSLATIONS.get('fr', {}))
+    # Fusionne les clés FR en fallback puis celles de la langue courante pour window.TRANSLATIONS
+    dict_lang = dict(TRANSLATIONS.get(DEFAULT_LANG, {}))
+    dict_lang.update(TRANSLATIONS.get(current_lang, {}))
+
+    # Liste légère des opérateurs exposée au frontend (couleurs, noms)
+    operators_public = {
+        op_id: {
+            "id": cfg["id"],
+            "name": cfg["name"],
+            "color": cfg["color"],
+            "hover": cfg["hover"],
+            "booking_url": (cfg.get("booking_urls") or {}).get(
+                current_lang, (cfg.get("booking_urls") or {}).get("default")
+            ),
+        }
+        for op_id, cfg in OPERATORS.items()
+    }
+    operators_public["other"] = {
+        "id": DEFAULT_OPERATOR_STYLE["id"],
+        "name": DEFAULT_OPERATOR_STYLE["name"],
+        "color": DEFAULT_OPERATOR_STYLE["color"],
+        "hover": DEFAULT_OPERATOR_STYLE["hover"],
+        "booking_url": None,
+    }
+
+    idx = _load_stop_index()
+    active_op_ids = [op_id for op_id in (idx.get("active_operator_ids") or []) if op_id in OPERATORS]
+    if not active_op_ids:
+        active_op_ids = sorted(
+            OPERATORS.keys(),
+            key=lambda op: (-(OPERATORS[op].get("priority", 0)), OPERATORS[op].get("name", op)),
+        )
+    covered_operators = [
+        {"id": op_id, "name": OPERATORS[op_id]["name"]}
+        for op_id in active_op_ids
+    ]
+    covered_operators_text = ", ".join(op["name"] for op in covered_operators)
+
+    feed_meta_pub = _get_feed_meta_public(idx)
+    built_at_display = None
+    built_d = _parse_iso_date(feed_meta_pub.get("built_at"))
+    if built_d:
+        built_at_display = built_d.strftime("%d/%m/%Y")
 
     context = {
         "current_lang": current_lang,
+        "supported_langs": SUPPORTED_LANGS,
+        "operators_config": operators_public,
+        "covered_operators": covered_operators,
+        "covered_operators_text": covered_operators_text,
+        "built_at_display": built_at_display,
+        "feed_meta": feed_meta_pub,
+        "robots_meta": robots_meta,
         "page_title": seo_meta["page_title"],
         "page_description": seo_meta["page_description"],
-        "canonical_url": seo_meta["canonical_url"],
+        "canonical_url": seo_meta.get("canonical_url"),
         "og_title": seo_meta["og_title"],
         "og_description": seo_meta["og_description"],
         "og_url": seo_meta["og_url"],
         "og_locale": seo_meta.get("og_locale"),
-        "hreflang_urls": seo_meta["hreflang_urls"],
+        "og_locale_alternates": seo_meta.get("og_locale_alternates", []),
+        "hreflang_urls": seo_meta.get("hreflang_urls", {}),
         "structured_data_jsonld": structured_jsonld,
-        "t": translate,  
+        "t": translate,
         "t_dict": dict_lang,
-        "url_for_page": get_url 
+        "url_for_page": get_url,
     }
+    if template_name == "landing.html":
+        context["landing_bg_city"] = random.choice(LANDING_BG_CITIES)
+        suggested = []
+        for hub_key in ("paris", "lyon", "brussels", "berlin", "milan"):
+            stop_entry = idx["hub_key_to_stop"].get(hub_key)
+            hub_cfg = TOP_HUBS.get(hub_key)
+            if stop_entry and hub_cfg:
+                label = hub_cfg["name"] if current_lang == DEFAULT_LANG else hub_cfg.get("canonical_name", hub_cfg["name"])
+                suggested.append({"id": stop_entry["stop_id"], "name": label})
+        context["suggested_cities"] = suggested
     context.update(kwargs)
     return render_template(template_name, **context)
 
-def city_seo_page(url_slug, lang_code=None):
+
+def city_seo_page(url_slug: str, lang_code: str | None = None):
     """Génère la page SEO d'une ville spécifique."""
     current_lang = normalize_lang(lang_code)
-    
-    # 1. Recherche dans TOP_HUBS
-    internal_key, city_info = find_city_by_slug(url_slug)
-    
-    # 2. FALLBACK : Recherche GTFS
-    is_generic_city = False
+    internal_key, city_info, is_generic_city = resolve_city_slug(url_slug)
+
     if not city_info:
-        city_info = try_find_stop_by_slug(url_slug)
-        is_generic_city = True
-    
-    if not city_info:
-        return redirect(url_for('index', lang_code=normalize_lang(lang_code)))
-        
-    city_name = city_info["name"]
+        abort(404)
+
+    city_name = city_info["name"] if current_lang == DEFAULT_LANG else city_info.get("canonical_name", city_info["name"])
     stop_id = city_info["id"]
-    
-    # Textes SEO simplifiés pour l'exemple (tu peux réintégrer tes gros dictionnaires ici ou les importer)
-    title = f"Bus depuis {city_name} : Lignes directes"
-    desc = f"Découvrez toutes les lignes de bus au départ de {city_name}. Comparateur FlixBus et BlaBlaCar."
-    
-    lang_urls = {}
-    if not is_generic_city:
+
+    title = translate_text(current_lang, "seo_city_title", city=city_name)
+    desc = translate_text(current_lang, "seo_city_desc", city=city_name)
+
+    if not is_generic_city and internal_key:
         lang_urls = build_lang_urls("city", path_slug=internal_key)
     else:
         current_path = f"bus/{url_slug}"
         lang_urls = {
-            "x-default": f"{BASE_URL}/{current_path}",
-            current_lang: f"{BASE_URL}/{current_lang if current_lang != 'fr' else ''}/{current_path}".replace('//', '/')
+            lang: (f"{BASE_URL}/{current_path}" if lang == DEFAULT_LANG else f"{BASE_URL}/{lang}/{current_path}")
+            for lang in SUPPORTED_LANGS
         }
+        lang_urls["x-default"] = lang_urls.get("en", lang_urls[DEFAULT_LANG])
 
     current_url = lang_urls.get(current_lang, BASE_URL + "/")
-    
+    og_locale, og_locale_alternates = get_og_locales(current_lang)
+
     custom_seo = {
         "page_title": title,
         "page_description": desc,
@@ -543,80 +1437,53 @@ def city_seo_page(url_slug, lang_code=None):
         "og_title": title,
         "og_description": desc,
         "og_url": current_url,
+        "og_locale": og_locale,
+        "og_locale_alternates": og_locale_alternates,
         "hreflang_urls": lang_urls,
     }
 
     connected_dests = get_ssr_connected_stops(stop_id, current_lang, url_slug)
-    
+
     return _render_page(
-        page_key="city", 
-        lang_code=current_lang, 
-        template_name="map.html", 
-        path_slug=f"bus/{url_slug}", 
+        page_key="city",
+        lang_code=current_lang,
+        template_name="map.html",
+        path_slug=f"bus/{url_slug}",
         seo_meta_override=custom_seo,
         preloaded_stop_id=stop_id,
         preloaded_stop_name=city_name,
-        connected_destinations=connected_dests
+        connected_destinations=connected_dests,
     )
 
-def route_a_to_b_page(slug_a, slug_b, lang_code=None):
+
+def route_a_to_b_page(slug_a: str, slug_b: str, lang_code: str | None = None):
     current_lang = normalize_lang(lang_code)
-    
-    # 1. Trouver les villes
-    key_a, city_a = find_city_by_slug(slug_a)
-    if not city_a:
-        city_a = try_find_stop_by_slug(slug_a)
-        key_a = slug_a
-        
-    key_b, city_b = find_city_by_slug(slug_b)
-    if not city_b:
-        city_b = try_find_stop_by_slug(slug_b)
-        key_b = slug_b
-        
-    if not city_a or not city_b:
+    _, city_a, _ = resolve_city_slug(slug_a)
+    _, city_b, _ = resolve_city_slug(slug_b)
+
+    if not city_a or not city_b or city_a["id"] == city_b["id"]:
         abort(404)
-        
-    name_a, name_b = city_a["name"], city_b["name"]
-    
-    # Textes SEO ciblés "A vers B"
-    title_translations = {
-        "fr": f"Bus {name_a} ↔ {name_b} : Carte, Lignes et Comparateur",
-        "en": f"Bus {name_a} ↔ {name_b} : Map, Routes and Tickets",
-        "de": f"Bus {name_a} ↔ {name_b} : Karte, Routen und Tickets",
-        "es": f"Autobús {name_a} ↔ {name_b} : Mapa, Rutas y Billetes",
-        "it": f"Autobus {name_a} ↔ {name_b} : Mappa, Percorsi e Biglietti"
-    }
-    desc_translations = {
-        "fr": f"Visualisez le trajet en bus de {name_a} à {name_b} sur notre carte interactive. Comparez les lignes FlixBus et BlaBlaCar pour ce trajet.",
-        "en": f"View the bus route from {name_a} to {name_b} on our interactive map. Compare FlixBus and BlaBlaCar routes for this journey.",
-        "de": f"Sehen Sie sich die Buslinie von {name_a} nach {name_b} auf unserer interaktiven Karte an. Vergleichen Sie FlixBus und BlaBlaCar für diese Strecke.",
-        "es": f"Vea la ruta de autobús de {name_a} a {name_b} en nuestro mapa interactivo. Compare las rutas de FlixBus y BlaBlaCar para este viaje.",
-        "it": f"Visualizza il percorso in autobus da {name_a} a {name_b} sulla nostra mappa interattiva. Confronta le linee FlixBus e BlaBlaCar per questo viaggio."
-    }
-    
-    title = title_translations.get(current_lang, f"Bus {name_a} ↔ {name_b} : Map, Routes and Tickets")
-    desc = desc_translations.get(current_lang, f"View the bus route from {name_a} to {name_b} on our interactive map. Compare FlixBus and BlaBlaCar routes for this journey.")
-    
-    # Build equivalent urls for hreflang
-    lang_urls = {}
+
+    if current_lang == DEFAULT_LANG:
+        name_a, name_b = city_a["name"], city_b["name"]
+    else:
+        name_a = city_a.get("canonical_name", city_a["name"])
+        name_b = city_b.get("canonical_name", city_b["name"])
+    title = translate_text(current_lang, "seo_route_title", city_a=name_a, city_b=name_b)
+    desc = translate_text(current_lang, "seo_route_desc", city_a=name_a, city_b=name_b)
+
+    lang_urls: dict[str, str] = {}
     for lang in SUPPORTED_LANGS:
         sep = get_route_separator(lang)
         slug_a_lang = city_a["slugs"].get(lang, city_a["slugs"].get("default")) if "slugs" in city_a else simple_slugify(name_a)
         slug_b_lang = city_b["slugs"].get(lang, city_b["slugs"].get("default")) if "slugs" in city_b else simple_slugify(name_b)
-        
-        prefix = f"{BASE_URL}"
-        if lang != "fr":
-            prefix += f"/{lang}"
-            
+        prefix = BASE_URL if lang == DEFAULT_LANG else f"{BASE_URL}/{lang}"
         lang_urls[lang] = f"{prefix}/bus/{slug_a_lang}{sep}{slug_b_lang}"
-        if lang == "en":
-            lang_urls["x-default"] = lang_urls[lang]
-            
-    if "x-default" not in lang_urls:
-         lang_urls["x-default"] = lang_urls["fr"]
 
+    lang_urls["x-default"] = lang_urls.get("en", lang_urls[DEFAULT_LANG])
     current_url = lang_urls.get(current_lang, BASE_URL + "/")
-    
+    og_locale, og_locale_alternates = get_og_locales(current_lang)
+
     custom_seo = {
         "page_title": title,
         "page_description": desc,
@@ -624,9 +1491,11 @@ def route_a_to_b_page(slug_a, slug_b, lang_code=None):
         "og_title": title,
         "og_description": desc,
         "og_url": current_url,
+        "og_locale": og_locale,
+        "og_locale_alternates": og_locale_alternates,
         "hreflang_urls": lang_urls,
     }
-    
+
     return _render_page(
         page_key="route_a_b",
         lang_code=current_lang,
@@ -635,236 +1504,961 @@ def route_a_to_b_page(slug_a, slug_b, lang_code=None):
         preloaded_start_id=city_a["id"],
         preloaded_end_id=city_b["id"],
         city_a_name=name_a,
-        city_b_name=name_b
+        city_b_name=name_b,
     )
+
 
 # --- ROUTES ---
 
+
 @app.route("/")
 def index():
-    detected_lang = request.accept_languages.best_match(SUPPORTED_LANGS)
-    if detected_lang and detected_lang != DEFAULT_LANG:
-        return redirect(f"/{detected_lang}/")
-    return _render_page("home", "fr", "landing.html")
+    # Respecte le choix explicite de l'utilisateur (cookie linia_lang) et ne redirige jamais les bots SEO
+    user_agent = request.headers.get("User-Agent", "").lower()
+    is_bot = any(k in user_agent for k in BOT_KEYWORDS)
+    preferred_cookie = request.cookies.get("linia_lang", "").lower()
 
-@app.route('/_debug/trip')
-@app.route('/_debug/trip/<path:trip_id>')
-def debug_trip_viewer(trip_id=None):
-    return render_template('trip_viewer.html', preloaded_trip_id=trip_id)
+    if not is_bot and not preferred_cookie:
+        detected_lang = request.accept_languages.best_match(SUPPORTED_LANGS)
+        if detected_lang and detected_lang != DEFAULT_LANG:
+            return redirect(f"/{detected_lang}/")
 
-@app.route('/download/gtfs_unifie')
+    return _render_page("home", DEFAULT_LANG, "landing.html")
+
+
+@app.route("/download/gtfs_unifie")
 def download_unified_gtfs():
     try:
-        static_downloads_path = os.path.join(app.root_path, 'static', 'downloads')
-        return send_from_directory(static_downloads_path, 'gtfs_unifie.zip', as_attachment=True)
+        static_downloads_path = os.path.join(app.root_path, "static", "downloads")
+        return send_from_directory(static_downloads_path, "gtfs_unifie.zip", as_attachment=True)
     except Exception as e:
         app.logger.error(f"Erreur téléchargement GTFS: {e}")
         abort(404)
 
+
 @app.route("/<path:path>", strict_slashes=False)
-def universal_router(path):
-    parts = path.strip('/').split('/')
-    
+def universal_router(path: str):
+    parts = [p for p in path.strip("/").split("/") if p]
+    if not parts:
+        return index()
+
+    # Évite le contenu dupliqué /fr/... -> redirection 301 vers l'URL canonique sans préfixe /fr
+    if parts[0] == DEFAULT_LANG:
+        rest = "/".join(parts[1:])
+        target = f"/{rest}" if rest else "/"
+        if request.query_string:
+            target = f"{target}?{request.query_string.decode('utf-8', errors='ignore')}"
+        return redirect(target, code=301)
+
     if len(parts) == 1 and parts[0] in SUPPORTED_LANGS:
         return _render_page("home", parts[0], "landing.html")
-        
+
     if len(parts) == 2 and parts[0] == "bus":
-        slug_a, slug_b, sep = parse_route_slug(parts[1])
+        _, single_city, _ = resolve_city_slug(parts[1])
+        if single_city:
+            return city_seo_page(parts[1], DEFAULT_LANG)
+        slug_a, slug_b, _ = parse_route_slug(parts[1], DEFAULT_LANG)
         if slug_a and slug_b:
-            return route_a_to_b_page(slug_a, slug_b, "fr")
-        return city_seo_page(parts[1], "fr")
-        
+            return route_a_to_b_page(slug_a, slug_b, DEFAULT_LANG)
+        return city_seo_page(parts[1], DEFAULT_LANG)
+
     if len(parts) == 3 and parts[0] in SUPPORTED_LANGS and parts[1] == "bus":
-        slug_a, slug_b, sep = parse_route_slug(parts[2])
+        _, single_city, _ = resolve_city_slug(parts[2])
+        if single_city:
+            return city_seo_page(parts[2], parts[0])
+        slug_a, slug_b, _ = parse_route_slug(parts[2], parts[0])
         if slug_a and slug_b:
             return route_a_to_b_page(slug_a, slug_b, parts[0])
         return city_seo_page(parts[2], parts[0])
-        
+
     if len(parts) == 1:
         slug = parts[0]
         for page_key, translations in URL_SLUGS.items():
-            if slug == translations.get("fr", page_key):
-                return _render_page(page_key, "fr", f"{page_key}.html")
-                
+            if slug == translations.get(DEFAULT_LANG, page_key):
+                if page_key == "features":
+                    target = f"/{get_translated_slug('map', DEFAULT_LANG)}"
+                    if request.query_string:
+                        target = f"{target}?{request.query_string.decode('utf-8', errors='ignore')}"
+                    return redirect(target, code=301)
+                return _render_page(page_key, DEFAULT_LANG, f"{page_key}.html")
+
     if len(parts) == 2 and parts[0] in SUPPORTED_LANGS:
         lang = parts[0]
         slug = parts[1]
         for page_key, translations in URL_SLUGS.items():
             expected_slug = translations.get(lang, translations.get("en", page_key))
             if slug == expected_slug:
+                if page_key == "features":
+                    target = f"/{lang}/{get_translated_slug('map', lang)}"
+                    if request.query_string:
+                        target = f"{target}?{request.query_string.decode('utf-8', errors='ignore')}"
+                    return redirect(target, code=301)
                 return _render_page(page_key, lang, f"{page_key}.html")
-                
+
     abort(404)
-    
+
+
 @app.errorhandler(404)
 def page_not_found(e):
-    path_parts = request.path.strip('/').split('/')
+    path_parts = [p for p in request.path.strip("/").split("/") if p]
     lang = path_parts[0] if path_parts and path_parts[0] in SUPPORTED_LANGS else DEFAULT_LANG
-    
+    desc_404 = translate_text(lang, "err_404_not_found")
+    title_404 = "404 - Linia"
+
     seo_meta_override = {
-        "page_title": "404 - Linia",
-        "page_description": "Page non trouvée",
-        "canonical_url": request.url,
-        "og_title": "404 - Linia",
-        "og_description": "Page non trouvée",
-        "og_url": request.url,
-        "hreflang_urls": {}
+        "page_title": title_404,
+        "page_description": desc_404,
+        "canonical_url": None,
+        "og_title": title_404,
+        "og_description": desc_404,
+        "og_url": BASE_URL + "/",
+        "og_locale": OG_LOCALES.get(lang, OG_LOCALES.get(DEFAULT_LANG)),
+        "og_locale_alternates": [],
+        "hreflang_urls": {},
     }
-    
-    return _render_page("error_404", lang, "404.html", seo_meta_override=seo_meta_override), 404
 
-@app.route('/robots.txt')
+    return (
+        _render_page(
+            "error_404",
+            lang,
+            "404.html",
+            robots_meta="noindex, nofollow",
+            seo_meta_override=seo_meta_override,
+        ),
+        404,
+    )
+
+
+@app.route("/robots.txt")
 def robots_txt():
-    return send_from_directory(app.static_folder, 'robots.txt')
+    return send_from_directory(app.static_folder, "robots.txt")
 
-@app.route('/llms.txt')
+
+@app.route("/llms.txt")
 def llms_txt():
-    return send_from_directory(app.static_folder, 'llms.txt')
+    static_llms = os.path.join(app.static_folder, "llms.txt")
+    if os.path.exists(static_llms):
+        return send_from_directory(app.static_folder, "llms.txt", mimetype="text/plain; charset=utf-8")
+    guide_path = os.path.join(BASE_DIR, "guide.txt")
+    if os.path.exists(guide_path):
+        return send_from_directory(BASE_DIR, "guide.txt", mimetype="text/plain; charset=utf-8")
+    abort(404)
 
-@app.route('/sitemap.xml')
+
+def _get_direct_hub_pairs(hub_keys: list[str]) -> list[tuple[str, str]]:
+    """Retourne les paires (hub_a, hub_b) ayant réellement au moins un trajet direct en BDD."""
+    idx = _load_stop_index()
+    valid_hubs = [(k, idx["hub_key_to_stop"][k]["stop_id"]) for k in hub_keys if k in idx["hub_key_to_stop"]]
+    if len(valid_hubs) < 2:
+        return []
+
+    stop_to_hub = {sid: k for k, sid in valid_hubs}
+    stop_ids = list(stop_to_hub.keys())
+    placeholders = ",".join("?" for _ in stop_ids)
+    connected_pairs: set[tuple[str, str]] = set()
+
+    try:
+        with closing(get_db()) as conn:
+            query = f"""
+                SELECT DISTINCT st1.stop_id, st2.stop_id
+                FROM stop_times st1
+                JOIN stop_times st2 ON st1.trip_id = st2.trip_id
+                WHERE st1.stop_id IN ({placeholders})
+                  AND st2.stop_id IN ({placeholders})
+                  AND st1.stop_id != st2.stop_id
+            """
+            for r in conn.execute(query, stop_ids + stop_ids):
+                ha, hb = stop_to_hub.get(r[0]), stop_to_hub.get(r[1])
+                if ha and hb and ha != hb:
+                    connected_pairs.add((ha, hb))
+    except Exception as e:
+        app.logger.error(f"Erreur calcul paires directes sitemap : {e}")
+        return list(itertools.permutations([k for k, _ in valid_hubs], 2))
+
+    return sorted(connected_pairs)
+
+
+@app.route("/sitemap.xml")
 @cache.cached(timeout=86400)
 def sitemap():
-    pages = ["home", "map", "planner", "about", "legal"]
-    xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
-    
+    idx = _load_stop_index()
+    pages = ["home", "map", "about", "legal"]
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>\n',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n',
+    ]
+    seen_locs: set[str] = set()
+
+    def append_url_group(urls: dict[str, str]):
+        alt_lines = "".join(
+            f'    <xhtml:link rel="alternate" hreflang="{xml_escape(alt_l)}" href="{xml_escape(alt_u)}" />\n'
+            for alt_l, alt_u in urls.items()
+        )
+        for lang in SUPPORTED_LANGS:
+            loc = urls.get(lang)
+            if not loc or loc in seen_locs:
+                continue
+            seen_locs.add(loc)
+            parts.append(f"  <url>\n    <loc>{xml_escape(loc)}</loc>\n{alt_lines}  </url>\n")
+
     for page in pages:
-        urls = build_lang_urls(page)
-        for lang in SUPPORTED_LANGS:
-            if lang not in urls: continue
-            xml += f'  <url>\n    <loc>{urls[lang]}</loc>\n'
-            for alt_lang, alt_url in urls.items():
-                xml += f'    <xhtml:link rel="alternate" hreflang="{alt_lang}" href="{alt_url}" />\n'
-            xml += '  </url>\n'
+        append_url_group(build_lang_urls(page))
 
+    # N'inclure que les hubs réellement présents en base GTFS
     for city_key in TOP_HUBS.keys():
-        urls = build_lang_urls("city", path_slug=city_key)
-        for lang in SUPPORTED_LANGS:
-            if lang not in urls: continue
-            xml += f'  <url>\n    <loc>{urls[lang]}</loc>\n'
-            for alt_lang, alt_url in urls.items():
-                xml += f'    <xhtml:link rel="alternate" hreflang="{alt_lang}" href="{alt_url}" />\n'
-            xml += '  </url>\n'
+        if city_key not in idx["hub_key_to_stop"]:
+            continue
+        append_url_group(build_lang_urls("city", path_slug=city_key))
 
-    # Trajets A vers B (Top combinations)
-    import itertools
-    hub_keys = list(TOP_HUBS.keys())[:11]
-    for key_a, key_b in itertools.permutations(hub_keys, 2):
-        lang_urls = {}
+    # Trajets directs A vers B vérifiés parmi les grands hubs européens
+    for key_a, key_b in _get_direct_hub_pairs(SITEMAP_TOP_ROUTE_HUBS):
+        lang_urls: dict[str, str] = {}
         for lang in SUPPORTED_LANGS:
             sep = get_route_separator(lang)
-            slug_a_lang = TOP_HUBS[key_a]["slugs"].get(lang, TOP_HUBS[key_a]["slugs"].get("default"))
-            slug_b_lang = TOP_HUBS[key_b]["slugs"].get(lang, TOP_HUBS[key_b]["slugs"].get("default"))
-            prefix = f"{BASE_URL}"
-            if lang != "fr":
-                prefix += f"/{lang}"
-            lang_urls[lang] = f"{prefix}/bus/{slug_a_lang}{sep}{slug_b_lang}"
-            
-        for lang, url in lang_urls.items():
-            if lang not in SUPPORTED_LANGS: continue
-            xml += f'  <url>\n    <loc>{url}</loc>\n'
-            for alt_lang, alt_url in lang_urls.items():
-                xml += f'    <xhtml:link rel="alternate" hreflang="{alt_lang}" href="{alt_url}" />\n'
-            xml += '  </url>\n'
-            
-    xml += '</urlset>'
-    return Response(xml, mimetype='application/xml')
+            slug_a = TOP_HUBS[key_a]["slugs"].get(lang, TOP_HUBS[key_a]["slugs"].get("default"))
+            slug_b = TOP_HUBS[key_b]["slugs"].get(lang, TOP_HUBS[key_b]["slugs"].get("default"))
+            prefix = BASE_URL if lang == DEFAULT_LANG else f"{BASE_URL}/{lang}"
+            lang_urls[lang] = f"{prefix}/bus/{slug_a}{sep}{slug_b}"
+        lang_urls["x-default"] = lang_urls.get("en", lang_urls[DEFAULT_LANG])
+        append_url_group(lang_urls)
+
+    parts.append("</urlset>\n")
+    return Response("".join(parts), mimetype="application/xml")
+
 
 # --- API ENDPOINTS ---
 
-@app.route('/api/search_stops', methods=['GET'])
-@limiter.limit("20 per second") # Limite pour la recherche interactive
+
+@app.route("/api/search_stops", methods=["GET"])
+@limiter.limit("20 per second")
 def api_search_stops():
-    query_term = request.args.get('query', default='', type=str).strip()
-    if not query_term or len(query_term) < 2: return jsonify([]), 200
-    
-    query_lower = query_term.lower()
-    query_slug = simple_slugify(query_term)
-    search_targets = {query_lower, query_term}
-    if query_slug:
-        search_targets.add(query_slug)
-    
-    for synonym, standard_name in SEARCH_SYNONYMS.items():
-        syn_lower = synonym.lower()
-        syn_slug = simple_slugify(synonym)
-        if syn_lower.startswith(query_lower) or (query_slug and syn_slug.startswith(query_slug)):
-            search_targets.add(standard_name)
-            search_targets.add(standard_name.lower())
-    
+    raw_query = (request.args.get("query") or request.args.get("q") or "").strip()
+    if len(raw_query) < 2:
+        return jsonify([]), 200
+
+    norm_query = normalize_search_text(raw_query)
+    if len(norm_query) < 2:
+        return jsonify([]), 200
+
+    # Cibles de recherche issues des synonymes pré-normalisés (distingue exact vs préfixe)
+    exact_synonym_targets: set[str] = set()
+    prefix_synonym_targets: set[str] = set()
+    for syn_key, targets in _NORMALIZED_SYNONYMS:
+        if syn_key == norm_query:
+            exact_synonym_targets.update(targets)
+        elif syn_key.startswith(norm_query):
+            prefix_synonym_targets.update(targets)
+
     try:
-        with closing(get_db()) as conn:
-            conditions = ["stop_name LIKE ?" for _ in search_targets]
-            params = [f"%{target}%" for target in search_targets]
-            where_clause = " OR ".join(conditions)
-            query = f"SELECT stop_id, stop_name FROM stops WHERE {where_clause} LIMIT 10"
-            cursor = conn.execute(query, params)
-            results = [{"stop_id": row['stop_id'], "stop_name": row['stop_name']} for row in cursor]
-            return jsonify(results)
+        idx = _load_stop_index()
+        hub_stop_ids = set(idx["stop_id_to_hub_key"].keys())
+        scored: list[tuple[int, int, int, str, dict]] = []
+
+        for stop in idx["stops_list"]:
+            s_search = stop["stop_name_search"]
+            rank = None
+
+            if s_search == norm_query:
+                rank = 0  # Match exact sur le nom de la ville
+            elif s_search in exact_synonym_targets:
+                rank = 1  # Match exact d'un synonyme (ex. "londres" -> London, "hanovre" -> Hanover)
+            elif s_search.startswith(norm_query):
+                rank = 2  # Préfixe direct du nom de la ville (ex. "pa" -> Paris, "am" -> Amsterdam)
+            elif s_search in prefix_synonym_targets or any(s_search.startswith(t) for t in exact_synonym_targets):
+                rank = 3  # Préfixe d'un synonyme (ex. "brux" -> Brussels, "londr" -> London)
+            elif f" {norm_query}" in s_search:
+                rank = 4  # Début de mot secondaire
+            elif norm_query in s_search:
+                rank = 5  # Sous-chaîne
+
+            if rank is not None:
+                is_hub_penalty = 0 if stop["stop_id"] in hub_stop_ids else 1
+                scored.append((rank, is_hub_penalty, len(s_search), s_search, stop))
+
+        scored.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+        results = [{"stop_id": s["stop_id"], "stop_name": s["stop_name"]} for _, _, _, _, s in scored[:10]]
+        return jsonify(results)
     except Exception as e:
         app.logger.error(f"Search error: {e}")
         return jsonify({"error": "Internal search error"}), 500
 
-@app.route('/api/stop_info/<stop_id>', methods=['GET'])
+
+@app.route("/api/stop_info/<stop_id>", methods=["GET"])
 @cache.cached(timeout=3600)
-def api_get_stop_info(stop_id):
+def api_get_stop_info(stop_id: str):
     try:
         data = get_stop_info_and_routes(stop_id)
-        if "error" in data: return jsonify(data), 404
+        if "error" in data:
+            return jsonify(data), 404
         return jsonify(data)
-    except Exception: return jsonify({"error": "Server error"}), 500
+    except Exception:
+        return jsonify({"error": "Server error"}), 500
 
-@app.route('/api/trip_details/<trip_id>', methods=['GET'])
+
+@app.route("/api/trip_details/<trip_id>", methods=["GET"])
 @cache.cached(timeout=3600)
-def api_get_trip_details(trip_id):
+def api_get_trip_details(trip_id: str):
     try:
         data = get_trip_details_and_shape(trip_id)
-        if "error" in data: return jsonify(data), 404
+        if "error" in data:
+            return jsonify(data), 404
         return jsonify(data)
-    except Exception: return jsonify({"error": "Server error"}), 500
+    except Exception:
+        return jsonify({"error": "Server error"}), 500
 
-@app.route('/api/connected_stops/<stop_id>', methods=['GET'])
+
+@app.route("/api/connected_stops/<stop_id>", methods=["GET"])
 @cache.cached(timeout=3600)
-def api_get_connected_stops(stop_id):
+def api_get_connected_stops(stop_id: str):
     try:
-        query = """
-            SELECT DISTINCT
-                s.stop_id, s.stop_name, s.stop_lat, s.stop_lon, t.route_id
+        idx = _load_stop_index()
+        stops_by_id = idx["stops_by_id"]
+
+        if idx.get("has_direct_links"):
+            with closing(get_db()) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        dest_stop_id, operator_id, min_duration_min, distance_km,
+                        departures_per_week, avg_daily_departures,
+                        first_departure_min, last_departure_min,
+                        days_mask, valid_from, valid_to, is_seasonal, has_return, sample_trip_id
+                    FROM direct_links
+                    WHERE origin_stop_id = ?
+                    """,
+                    (str(stop_id),),
+                ).fetchall()
+
+            stop_map: dict[str, dict] = {}
+            for row in rows:
+                d_id = row["dest_stop_id"]
+                s_meta = stops_by_id.get(d_id)
+                if not s_meta:
+                    continue
+                entry = stop_map.get(d_id)
+                dur = row["min_duration_min"]
+                if entry is None:
+                    stop_map[d_id] = {
+                        "stop_id": d_id,
+                        "stop_name": s_meta["stop_name"],
+                        "stop_lat": s_meta["stop_lat"],
+                        "stop_lon": s_meta["stop_lon"],
+                        "sample_trip_id": row["sample_trip_id"],
+                        "operators_set": {row["operator_id"] or "other"},
+                        "duration_min": dur,
+                        "distance_km": row["distance_km"],
+                        "departures_per_week": float(row["departures_per_week"]),
+                        "avg_daily_departures": float(row["avg_daily_departures"]),
+                        "first_departure_min": row["first_departure_min"],
+                        "last_departure_min": row["last_departure_min"],
+                        "days_mask": int(row["days_mask"]),
+                        "valid_from": row["valid_from"],
+                        "valid_to": row["valid_to"],
+                        "is_seasonal": bool(row["is_seasonal"]),
+                        "has_return": bool(row["has_return"]),
+                    }
+                else:
+                    entry["operators_set"].add(row["operator_id"] or "other")
+                    entry["departures_per_week"] = round(entry["departures_per_week"] + float(row["departures_per_week"]), 1)
+                    entry["avg_daily_departures"] = round(entry["avg_daily_departures"] + float(row["avg_daily_departures"]), 1)
+                    entry["days_mask"] |= int(row["days_mask"])
+                    entry["has_return"] = entry["has_return"] or bool(row["has_return"])
+                    entry["is_seasonal"] = entry["is_seasonal"] and bool(row["is_seasonal"])
+                    if dur is not None and (entry["duration_min"] is None or dur < entry["duration_min"]):
+                        entry["duration_min"] = dur
+                        entry["sample_trip_id"] = row["sample_trip_id"]
+                    if row["first_departure_min"] is not None:
+                        entry["first_departure_min"] = (
+                            row["first_departure_min"]
+                            if entry["first_departure_min"] is None
+                            else min(entry["first_departure_min"], row["first_departure_min"])
+                        )
+                    if row["last_departure_min"] is not None:
+                        entry["last_departure_min"] = (
+                            row["last_departure_min"]
+                            if entry["last_departure_min"] is None
+                            else max(entry["last_departure_min"], row["last_departure_min"])
+                        )
+
+            results = []
+            for data in stop_map.values():
+                data["operators"] = sorted(data.pop("operators_set")) or ["other"]
+                results.append(data)
+            results.sort(key=lambda x: x["stop_name"])
+            return jsonify(results)
+
+        op_expr = "COALESCE(r.operator_id, '') as operator_id" if idx["has_operator_col"] else "'' as operator_id"
+        route_join = "LEFT JOIN routes r ON t.route_id = r.route_id" if idx["has_operator_col"] else ""
+        query = f"""
+            SELECT
+                s.stop_id, s.stop_name, s.stop_lat, s.stop_lon, t.route_id, st1.trip_id,
+                {op_expr}
             FROM stop_times st1
             JOIN stop_times st2 ON st1.trip_id = st2.trip_id
             JOIN stops s ON st2.stop_id = s.stop_id
             JOIN trips t ON st1.trip_id = t.trip_id
+            {route_join}
             WHERE st1.stop_id = ? AND st2.stop_id != ?
+              AND CAST(st1.stop_sequence AS INTEGER) < CAST(st2.stop_sequence AS INTEGER)
         """
         with closing(get_db()) as conn:
-            cursor = conn.execute(query, (str(stop_id), str(stop_id)))
             stop_map = {}
-            for row in cursor:
-                s_id = row['stop_id']
+            for row in conn.execute(query, (str(stop_id), str(stop_id))):
+                s_id = row["stop_id"]
                 if s_id not in stop_map:
                     stop_map[s_id] = {
                         "stop_id": s_id,
-                        "stop_name": row['stop_name'] or '',
-                        "stop_lat": float(row['stop_lat']) if row['stop_lat'] else None,
-                        "stop_lon": float(row['stop_lon']) if row['stop_lon'] else None,
-                        "operators_set": set()
+                        "stop_name": row["stop_name"] or "",
+                        "stop_lat": float(row["stop_lat"]) if row["stop_lat"] is not None else None,
+                        "stop_lon": float(row["stop_lon"]) if row["stop_lon"] is not None else None,
+                        "sample_trip_id": row["trip_id"],
+                        "operators_set": set(),
                     }
-                op = get_operator_from_id(row['route_id'])
-                if op and op != 'unknown':
-                    stop_map[s_id]['operators_set'].add(op)
-                    
+                op = row["operator_id"] or get_operator_from_id(row["route_id"])
+                if op:
+                    stop_map[s_id]["operators_set"].add(op)
+
             results = []
-            for s_id, data in stop_map.items():
-                ops = sorted(list(data['operators_set']))
-                if not ops: ops = ['flixbus']
-                data['operators'] = ops
-                del data['operators_set']
+            for data in stop_map.values():
+                data["operators"] = sorted(data.pop("operators_set")) or ["other"]
                 results.append(data)
-                
             results.sort(key=lambda x: x["stop_name"])
             return jsonify(results)
     except Exception as e:
         app.logger.error(f"Erreur API connected_stops : {e}")
         return jsonify({"error": "Erreur interne."}), 500
 
+
+def _build_network_edges_from_trips(conn: sqlite3.Connection, stops_by_id: dict, origins_by_id: dict, dest_entries: dict) -> list[list]:
+    """Reconstruit les arêtes dédupliquées du réseau de bus direct uniquement sur les tracés orientés filtrés."""
+    trip_ids = sorted({e["sample_trip_id"] for e in dest_entries.values() if e.get("sample_trip_id")})
+    if not trip_ids:
+        return []
+
+    dest_dur_by_stop = {sid: (e["duration_min"] if e["duration_min"] is not None else 999999) for sid, e in dest_entries.items()}
+    origin_set = set(origins_by_id.keys())
+    valid_dest_set = set(dest_entries.keys())
+
+    # Chargement par lots (< 500 paramètres SQLite)
+    stops_by_trip: dict[str, list[str]] = {}
+    for i in range(0, len(trip_ids), 400):
+        chunk = trip_ids[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT trip_id, stop_id FROM stop_times WHERE trip_id IN ({ph}) ORDER BY trip_id, stop_sequence",
+            chunk,
+        ):
+            stops_by_trip.setdefault(row[0], []).append(row[1])
+
+    edge_map: dict[tuple[str, str], list] = {}
+    for tid, seq_stops in stops_by_trip.items():
+        # Trouve la première origine sur ce trajet orienté, puis trace vers l'aval jusqu'au dernier arrêt retenu
+        start_idx = None
+        for pos, sid in enumerate(seq_stops):
+            if sid in origin_set:
+                start_idx = pos
+                break
+        if start_idx is None:
+            continue
+
+        last_valid_idx = start_idx
+        for pos in range(start_idx + 1, len(seq_stops)):
+            if seq_stops[pos] in valid_dest_set:
+                last_valid_idx = pos
+        if last_valid_idx <= start_idx:
+            continue
+
+        # Durée minimale d'une destination retenue à cet arrêt ou plus loin en aval :
+        # empêche un segment vers un arrêt intermédiaire filtré d'hériter la durée de l'arrêt précédent
+        # et de laisser une ligne « coupée dans le vide » lors d'un filtre de durée maximale.
+        n_sub = last_valid_idx - start_idx + 1
+        downstream_min_dur = [999999] * n_sub
+        running_min = 999999
+        for pos in range(last_valid_idx, start_idx, -1):
+            d_cur = dest_dur_by_stop.get(seq_stops[pos])
+            if d_cur is not None and d_cur < running_min:
+                running_min = d_cur
+            downstream_min_dur[pos - start_idx] = running_min
+
+        prev_id = seq_stops[start_idx]
+        prev_meta = stops_by_id.get(prev_id)
+        if not prev_meta or prev_meta["stop_lat"] is None or prev_meta["stop_lon"] is None:
+            continue
+
+        for pos in range(start_idx + 1, last_valid_idx + 1):
+            cur_id = seq_stops[pos]
+            cur_meta = stops_by_id.get(cur_id)
+            if not cur_meta or cur_meta["stop_lat"] is None or cur_meta["stop_lon"] is None:
+                continue
+            if prev_id != cur_id:
+                ekey = (prev_id, cur_id) if prev_id < cur_id else (cur_id, prev_id)
+                e_dur = downstream_min_dur[pos - start_idx]
+                existing = edge_map.get(ekey)
+                if existing is None:
+                    edge_map[ekey] = [
+                        round(prev_meta["stop_lat"], 4),
+                        round(prev_meta["stop_lon"], 4),
+                        round(cur_meta["stop_lat"], 4),
+                        round(cur_meta["stop_lon"], 4),
+                        e_dur,
+                    ]
+                elif e_dur < existing[4]:
+                    existing[4] = e_dur
+            prev_id = cur_id
+            prev_meta = cur_meta
+
+    edges = [
+        [e[0], e[1], e[2], e[3], e[4] if e[4] < 999999 else None]
+        for e in edge_map.values()
+    ]
+    edges.sort(key=lambda e: -(e[4] if e[4] is not None else 999999))
+    return edges
+
+
+def _compute_isochrone_for_stops(
+    stop_ids: list[str],
+    date_str: str | None = None,
+    weekday: int | None = None,
+    roundtrip: bool = False,
+    weekend: bool | str = False,
+) -> tuple[dict | None, str | None]:
+    """
+    Calcule les destinations directes orientées depuis 1 à 4 villes de départ via la table pré-calculée direct_links.
+    Supporte le filtre à une date précise (bornée à la validité GTFS), le mode 'Ce week-end' (aller ven/sam + retour dim)
+    et le filtre 'Aller-retour direct possible'.
+    """
+    idx = _load_stop_index()
+    stops_by_id = idx["stops_by_id"]
+
+    # Déduplique et limite à 4 villes de départ
+    clean_ids: list[str] = []
+    origins: list[dict] = []
+    for raw_sid in stop_ids:
+        sid = str(raw_sid).strip()
+        if not sid or sid in clean_ids:
+            continue
+        meta = stops_by_id.get(sid)
+        if meta:
+            clean_ids.append(sid)
+            origins.append({
+                "stop_id": meta["stop_id"],
+                "stop_name": meta["stop_name"],
+                "stop_lat": meta["stop_lat"],
+                "stop_lon": meta["stop_lon"],
+                "region_id": meta.get("region_id"),
+            })
+        if len(clean_ids) >= 4:
+            break
+
+    if not origins:
+        return None, "Arrêt introuvable."
+
+    date_off: int | None = None
+    wk_dep_str: str | None = None
+    wk_ret_str: str | None = None
+    wk_dep_off: int | None = None
+    wk_ret_off: int | None = None
+
+    is_weekend_active = bool(weekend)
+    if is_weekend_active:
+        wk, wk_err = _resolve_weekend_param(idx, weekend)
+        if wk_err or wk is None:
+            return None, wk_err or "Aucun week-end disponible dans la période de validité GTFS."
+        wk_dep_str, wk_ret_str = wk
+        wk_dep_off, _ = _date_offset_in_feed(idx, wk_dep_str)
+        wk_ret_off, _ = _date_offset_in_feed(idx, wk_ret_str)
+        roundtrip = True
+    elif date_str:
+        date_off, err = _date_offset_in_feed(idx, date_str)
+        if err:
+            return None, err
+
+    origin_set = set(clean_ids)
+    origins_by_id = {o["stop_id"]: o for o in origins}
+    ph = ",".join("?" for _ in clean_ids)
+
+    dest_map: dict[str, dict] = {}
+
+    with closing(get_db()) as conn:
+        # En mode week-end, charge les bitsets de retour (dest -> origin) pour vérifier le retour réel le dimanche
+        return_blobs: dict[tuple[str, str], list[bytes]] = {}
+        if weekend and wk_ret_off is not None and idx.get("has_direct_links"):
+            for rrow in conn.execute(
+                f"SELECT origin_stop_id, dest_stop_id, active_dates_blob FROM direct_links WHERE dest_stop_id IN ({ph})",
+                clean_ids,
+            ):
+                return_blobs.setdefault((rrow["origin_stop_id"], rrow["dest_stop_id"]), []).append(rrow["active_dates_blob"])
+
+        if idx.get("has_direct_links"):
+            rows = conn.execute(
+                f"""
+                SELECT
+                    origin_stop_id, dest_stop_id, operator_id,
+                    min_duration_min, distance_km,
+                    departures_per_week, avg_daily_departures,
+                    first_departure_min, last_departure_min,
+                    days_mask, valid_from, valid_to, active_dates_blob,
+                    is_seasonal, has_return, sample_trip_id
+                FROM direct_links
+                WHERE origin_stop_id IN ({ph})
+                """,
+                clean_ids,
+            ).fetchall()
+
+            for row in rows:
+                o_id = row["origin_stop_id"]
+                d_id = row["dest_stop_id"]
+                if d_id in origin_set:
+                    continue
+                d_meta = stops_by_id.get(d_id)
+                if not d_meta:
+                    continue
+
+                if roundtrip and not row["has_return"]:
+                    continue
+
+                blob = row["active_dates_blob"]
+                if weekend and wk_dep_off is not None and wk_ret_off is not None:
+                    if not _blob_has_offset(blob, wk_dep_off):
+                        continue
+                    ret_list = return_blobs.get((d_id, o_id))
+                    if not ret_list or not any(_blob_has_offset(rb, wk_ret_off) for rb in ret_list):
+                        continue
+                elif date_off is not None:
+                    if not _blob_has_offset(blob, date_off):
+                        continue
+                elif weekday is not None and 0 <= weekday <= 6:
+                    if (int(row["days_mask"]) & (1 << weekday)) == 0:
+                        continue
+
+                dur = row["min_duration_min"]
+                dur_sort = dur if dur is not None else 999999
+                op = row["operator_id"] or "other"
+                o_name = origins_by_id[o_id]["stop_name"]
+
+                entry = dest_map.get(d_id)
+                if entry is None:
+                    dest_map[d_id] = {
+                        "stop_id": d_id,
+                        "stop_name": d_meta["stop_name"],
+                        "stop_lat": d_meta["stop_lat"],
+                        "stop_lon": d_meta["stop_lon"],
+                        "region_id": d_meta.get("region_id"),
+                        "duration_min": dur,
+                        "distance_km": row["distance_km"],
+                        "days_mask": int(row["days_mask"]),
+                        "valid_from": row["valid_from"],
+                        "valid_to": row["valid_to"],
+                        "is_seasonal": bool(row["is_seasonal"]),
+                        "avg_daily_departures": float(row["avg_daily_departures"]),
+                        "departures_per_week": float(row["departures_per_week"]),
+                        "first_departure_min": row["first_departure_min"],
+                        "last_departure_min": row["last_departure_min"],
+                        "has_return": bool(row["has_return"]),
+                        "operators_set": {op},
+                        "sample_trip_id": row["sample_trip_id"],
+                        "best_origin_id": o_id,
+                        "best_origin_name": o_name,
+                        "_best_dur": dur_sort,
+                    }
+                else:
+                    entry["operators_set"].add(op)
+                    entry["days_mask"] |= int(row["days_mask"])
+                    entry["has_return"] = entry["has_return"] or bool(row["has_return"])
+                    entry["is_seasonal"] = entry["is_seasonal"] and bool(row["is_seasonal"])
+                    if row["valid_from"] and (not entry["valid_from"] or row["valid_from"] < entry["valid_from"]):
+                        entry["valid_from"] = row["valid_from"]
+                    if row["valid_to"] and (not entry["valid_to"] or row["valid_to"] > entry["valid_to"]):
+                        entry["valid_to"] = row["valid_to"]
+                    # Garde les stats de la meilleure origine (la plus rapide) ou cumule si même origine multi-opérateur
+                    if o_id == entry["best_origin_id"]:
+                        entry["avg_daily_departures"] = round(entry["avg_daily_departures"] + float(row["avg_daily_departures"]), 1)
+                        entry["departures_per_week"] = round(entry["departures_per_week"] + float(row["departures_per_week"]), 1)
+                        if row["first_departure_min"] is not None:
+                            entry["first_departure_min"] = (
+                                row["first_departure_min"]
+                                if entry["first_departure_min"] is None
+                                else min(entry["first_departure_min"], row["first_departure_min"])
+                            )
+                        if row["last_departure_min"] is not None:
+                            entry["last_departure_min"] = (
+                                row["last_departure_min"]
+                                if entry["last_departure_min"] is None
+                                else max(entry["last_departure_min"], row["last_departure_min"])
+                            )
+                    if dur_sort < entry["_best_dur"]:
+                        entry["_best_dur"] = dur_sort
+                        entry["duration_min"] = dur
+                        entry["distance_km"] = row["distance_km"]
+                        entry["sample_trip_id"] = row["sample_trip_id"]
+                        entry["best_origin_id"] = o_id
+                        entry["best_origin_name"] = o_name
+                        entry["avg_daily_departures"] = float(row["avg_daily_departures"])
+                        entry["departures_per_week"] = float(row["departures_per_week"])
+                        entry["first_departure_min"] = row["first_departure_min"]
+                        entry["last_departure_min"] = row["last_departure_min"]
+
+        edges = _build_network_edges_from_trips(conn, stops_by_id, origins_by_id, dest_map)
+
+    destinations = []
+    for entry in dest_map.values():
+        destinations.append({
+            "stop_id": entry["stop_id"],
+            "stop_name": entry["stop_name"],
+            "stop_lat": entry["stop_lat"],
+            "stop_lon": entry["stop_lon"],
+            "region_id": entry["region_id"],
+            "duration_min": entry["duration_min"],
+            "distance_km": entry["distance_km"],
+            "days_mask": entry["days_mask"] or 127,
+            "valid_from": entry["valid_from"],
+            "valid_to": entry["valid_to"],
+            "is_seasonal": entry["is_seasonal"],
+            "avg_daily_departures": entry["avg_daily_departures"],
+            "departures_per_week": entry["departures_per_week"],
+            "first_departure_min": entry["first_departure_min"],
+            "last_departure_min": entry["last_departure_min"],
+            "has_return": entry["has_return"],
+            "operators": sorted(entry["operators_set"]) or ["other"],
+            "sample_trip_id": entry["sample_trip_id"],
+            "best_origin_id": entry["best_origin_id"],
+            "best_origin_name": entry["best_origin_name"],
+        })
+
+    destinations.sort(key=lambda d: (d["duration_min"] if d["duration_min"] is not None else 999999, d["stop_name"]))
+    return {
+        "origin": origins[0],
+        "origins": origins,
+        "feed_min_date": idx.get("feed_min_date"),
+        "feed_max_date": idx.get("feed_max_date"),
+        "active_filters": {
+            "date": date_str if not is_weekend_active else None,
+            "weekday": weekday,
+            "roundtrip": roundtrip,
+            "weekend": is_weekend_active,
+            "weekend_depart": wk_dep_str,
+            "weekend_return": wk_ret_str,
+        },
+        "destinations": destinations,
+        "edges": edges,
+    }, None
+
+
+def _compute_isochrone_for_stop(stop_id: str) -> dict | None:
+    res, _ = _compute_isochrone_for_stops([stop_id])
+    return res
+
+
+def _parse_iso_query_args() -> tuple[str | None, int | None, bool, bool | str]:
+    date_str = (request.args.get("date") or "").strip() or None
+    raw_wd = (request.args.get("weekday") or "").strip()
+    weekday = int(raw_wd) if raw_wd.isdigit() and 0 <= int(raw_wd) <= 6 else None
+    roundtrip = (request.args.get("roundtrip") or "").strip().lower() in {"1", "true", "yes"}
+    raw_wk = (request.args.get("weekend") or "").strip()
+    if raw_wk.lower() in {"1", "true", "yes"}:
+        weekend: bool | str = True
+    elif raw_wk and _parse_iso_date(raw_wk) is not None:
+        weekend = raw_wk
+    else:
+        weekend = False
+    return date_str, weekday, roundtrip, weekend
+
+
+@app.route("/api/features/isochrone", methods=["GET"])
+@cache.cached(timeout=3600, query_string=True)
+def api_features_isochrone_multi():
+    raw_ids = (request.args.get("stop_ids") or request.args.get("stop_id") or "").strip()
+    stop_ids = [s.strip() for s in raw_ids.split(",") if s.strip()][:4]
+    if not stop_ids:
+        return jsonify({"error": "Au moins une ville de départ est requise."}), 400
+    try:
+        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        result, err = _compute_isochrone_for_stops(
+            stop_ids, date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+        )
+        if err:
+            status = 404 if err == "Arrêt introuvable." else 400
+            return jsonify({"error": err}), status
+        return jsonify(result)
+    except Exception as e:
+        app.logger.error(f"Erreur API features/isochrone : {e}")
+        return jsonify({"error": "Erreur interne."}), 500
+
+
+@app.route("/api/features/isochrone/<stop_id>", methods=["GET"])
+@cache.cached(timeout=3600, query_string=True)
+def api_features_isochrone(stop_id: str):
+    try:
+        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        result, err = _compute_isochrone_for_stops(
+            [stop_id], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+        )
+        if err:
+            status = 404 if err == "Arrêt introuvable." else 400
+            return jsonify({"error": err}), status
+        return jsonify(result)
+    except Exception as e:
+        app.logger.error(f"Erreur API features/isochrone : {e}")
+        return jsonify({"error": "Erreur interne."}), 500
+
+
+@app.route("/api/features/meeting_point", methods=["GET"])
+@cache.cached(timeout=3600, query_string=True)
+def api_features_meeting_point():
+    stop_a = (request.args.get("stop_a") or "").strip()
+    stop_b = (request.args.get("stop_b") or "").strip()
+    if not stop_a or not stop_b or stop_a == stop_b:
+        return jsonify({"error": "Deux villes distinctes sont requises."}), 400
+    try:
+        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        iso_a, err_a = _compute_isochrone_for_stops(
+            [stop_a], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+        )
+        iso_b, err_b = _compute_isochrone_for_stops(
+            [stop_b], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+        )
+        if err_a or err_b or iso_a is None or iso_b is None:
+            err = err_a or err_b or "Ville introuvable."
+            status = 404 if "introuvable" in err.lower() else 400
+            return jsonify({"error": err}), status
+
+        map_a = {d["stop_id"]: d for d in iso_a["destinations"]}
+        map_b = {d["stop_id"]: d for d in iso_b["destinations"]}
+
+        direct_ab = map_a.get(stop_b)
+        common_ids = (set(map_a.keys()) & set(map_b.keys())) - {stop_a, stop_b}
+
+        meetings = []
+        for cid in common_ids:
+            da = map_a[cid]
+            db = map_b[cid]
+            dur_a = da["duration_min"]
+            dur_b = db["duration_min"]
+            max_dur = max(dur_a, dur_b) if (dur_a is not None and dur_b is not None) else (dur_a if dur_a is not None else dur_b)
+            tot_dur = (dur_a + dur_b) if (dur_a is not None and dur_b is not None) else max_dur
+            bal_diff = abs(dur_a - dur_b) if (dur_a is not None and dur_b is not None) else 999999
+            meetings.append({
+                "stop_id": cid,
+                "stop_name": da["stop_name"],
+                "stop_lat": da["stop_lat"],
+                "stop_lon": da["stop_lon"],
+                "region_id": da.get("region_id"),
+                "duration_a": dur_a,
+                "distance_a": da["distance_km"],
+                "days_mask_a": da["days_mask"],
+                "avg_daily_a": da.get("avg_daily_departures"),
+                "per_week_a": da.get("departures_per_week"),
+                "first_dep_a": da.get("first_departure_min"),
+                "last_dep_a": da.get("last_departure_min"),
+                "operators_a": da["operators"],
+                "sample_trip_a": da["sample_trip_id"],
+                "duration_b": dur_b,
+                "distance_b": db["distance_km"],
+                "days_mask_b": db["days_mask"],
+                "avg_daily_b": db.get("avg_daily_departures"),
+                "per_week_b": db.get("departures_per_week"),
+                "first_dep_b": db.get("first_departure_min"),
+                "last_dep_b": db.get("last_departure_min"),
+                "operators_b": db["operators"],
+                "sample_trip_b": db["sample_trip_id"],
+                "max_duration": max_dur,
+                "total_duration": tot_dur,
+                "balance_diff": bal_diff,
+                "common_days_mask": da["days_mask"] & db["days_mask"],
+                "has_return": bool(da.get("has_return") and db.get("has_return")),
+            })
+
+        meetings.sort(key=lambda m: (m["max_duration"] if m["max_duration"] is not None else 999999, m["total_duration"] if m["total_duration"] is not None else 999999, m["stop_name"]))
+        return jsonify({
+            "origin_a": iso_a["origin"],
+            "origin_b": iso_b["origin"],
+            "feed_min_date": iso_a.get("feed_min_date"),
+            "feed_max_date": iso_a.get("feed_max_date"),
+            "direct_ab": {
+                "duration_min": direct_ab["duration_min"],
+                "days_mask": direct_ab["days_mask"],
+                "sample_trip_id": direct_ab["sample_trip_id"],
+            } if direct_ab else None,
+            "meetings": meetings,
+        })
+    except Exception as e:
+        app.logger.error(f"Erreur API features/meeting_point : {e}")
+        return jsonify({"error": "Erreur interne."}), 500
+
+
+def _query_line_changes(stop_ids: list[str]) -> dict:
+    idx = _load_stop_index()
+    clean_ids = [s for s in stop_ids if s in idx["stops_by_id"]][:4]
+    out = {
+        "built_at": idx.get("built_at"),
+        "has_prev_snapshot": bool(idx.get("has_prev_snapshot")),
+        "new": [],
+        "seasonal": [],
+        "removed": [],
+    }
+    if not clean_ids or not idx.get("has_line_changes"):
+        return out
+
+    ph = ",".join("?" for _ in clean_ids)
+    seen: dict[str, set[tuple[str, str]]] = {"new": set(), "seasonal": set(), "removed": set()}
+    with closing(get_db()) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT origin_stop_id, dest_stop_id, dest_name, operator_id, change_type, valid_from, valid_to, detected_at
+            FROM line_changes
+            WHERE origin_stop_id IN ({ph})
+            ORDER BY valid_from ASC, dest_name ASC
+            """,
+            clean_ids,
+        ).fetchall()
+
+    for r in rows:
+        ctype = r["change_type"]
+        if ctype not in seen:
+            continue
+        dedup_key = (r["dest_stop_id"], r["operator_id"])
+        if dedup_key in seen[ctype]:
+            continue
+        seen[ctype].add(dedup_key)
+        origin_meta = idx["stops_by_id"].get(r["origin_stop_id"], {})
+        out[ctype].append({
+            "origin_stop_id": r["origin_stop_id"],
+            "origin_name": origin_meta.get("stop_name", r["origin_stop_id"]),
+            "dest_stop_id": r["dest_stop_id"],
+            "dest_name": r["dest_name"],
+            "operator": r["operator_id"],
+            "valid_from": r["valid_from"],
+            "valid_to": r["valid_to"],
+            "detected_at": r["detected_at"],
+        })
+    return out
+
+
+@app.route("/api/line_changes", methods=["GET"])
+@cache.cached(timeout=3600, query_string=True)
+def api_line_changes_multi():
+    raw_ids = (request.args.get("stop_ids") or request.args.get("stop_id") or "").strip()
+    stop_ids = [s.strip() for s in raw_ids.split(",") if s.strip()][:4]
+    if not stop_ids:
+        return jsonify({"error": "Au moins une ville est requise."}), 400
+    try:
+        return jsonify(_query_line_changes(stop_ids))
+    except Exception as e:
+        app.logger.error(f"Erreur API line_changes : {e}")
+        return jsonify({"error": "Erreur interne."}), 500
+
+
+@app.route("/api/line_changes/<stop_id>", methods=["GET"])
+@cache.cached(timeout=3600)
+def api_line_changes_single(stop_id: str):
+    try:
+        return jsonify(_query_line_changes([stop_id]))
+    except Exception as e:
+        app.logger.error(f"Erreur API line_changes : {e}")
+        return jsonify({"error": "Erreur interne."}), 500
+
+
 if __name__ == "__main__":
     app.logger.info("--- DÉMARRAGE MODE DÉVELOPPEMENT ---")
-    app.run(debug=os.environ.get("FLASK_ENV") == "development", host='0.0.0.0', port=int(os.environ.get("PORT", 5000)))
+    is_debug = os.environ.get("FLASK_DEBUG", "0") == "1" or os.environ.get("FLASK_ENV") == "development"
+    app.run(debug=is_debug, host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))

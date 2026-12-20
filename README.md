@@ -3,110 +3,95 @@
 </p>
 
 <p align="center">
-  <strong>Planificateur d'itinéraires et cartographie unifiée des réseaux de bus longue distance en Europe.</strong>
+  <strong>Cartographie unifiée des lignes directes de bus longue distance en Europe.</strong>
 </p>
 
 <p align="center">
-  <a href="https://liniabus.eu"><img src="https://img.shields.io/badge/Site_Web-liniabus.eu-0D9488?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Website" /></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/Flask-3.x-black?style=for-the-badge&logo=flask&logoColor=white" alt="Flask" />
+  <a href="https://www.liniabus.eu"><img src="https://img.shields.io/badge/Site_Web-liniabus.eu-414283?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Website" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
+  <img src="https://img.shields.io/badge/Flask-3.1-black?style=for-the-badge&logo=flask&logoColor=white" alt="Flask" />
   <img src="https://img.shields.io/badge/Cartographie-Leaflet-199900?style=for-the-badge&logo=leaflet&logoColor=white" alt="Leaflet" />
-  <img src="https://img.shields.io/badge/Donn%C3%A9es-GTFS_Standard-E85D04?style=for-the-badge" alt="GTFS" />
-  <img src="https://img.shields.io/badge/Langues-30_support%C3%A9es-6366F1?style=for-the-badge" alt="Languages" />
+  <img src="https://img.shields.io/badge/Donn%C3%A9es-GTFS_Standard-E85D04?style=for-the-badge&logoColor=white" alt="GTFS" />
+  <img src="https://img.shields.io/badge/Langues-31_support%C3%A9es-6366F1?style=for-the-badge&logoColor=white" alt="Languages" />
 </p>
-
----
-
-## Sommaire
-- [Description du Projet](#description-du-projet)
-- [Fonctionnalités](#fonctionnalités)
-- [Architecture Technique](#architecture-technique)
-- [Pipeline de Traitement GTFS](#pipeline-de-traitement-gtfs)
-- [API REST](#api-rest)
-- [Installation et Utilisation](#installation-et-utilisation)
-- [Déploiement Docker](#déploiement-docker)
-- [Configuration](#configuration)
-- [Sources des Données](#sources-des-données)
-- [Licence](#licence)
-
----
-
-## Description du Projet
-
-Linia agrège et cartographie l'ensemble des lignes d'autocars longue distance en Europe à partir des flux de données ouverts (GTFS) de **FlixBus** et **BlaBlaCar Bus**.
-
-### Rôle de l'application
-- **Vue consolidée du réseau** : Rassembler dans un graphe unique les réseaux de FlixBus et BlaBlaCar Bus.
-- **Simplification géographique** : Regrouper les multiples gares et arrêts physiques d'une même métropole sous une entité urbaine unique (*Master Stop*) pour clarifier la lecture des trajets.
-- **Planification directe** : Identifier immédiatement toutes les liaisons directes sans correspondance au départ d'une ville.
-- **Distribution Open Data** : Générer une archive GTFS standardisée et unifiée téléchargeable pour les développeurs et analystes.
 
 ---
 
 ## Fonctionnalités
 
-- **Carte interactive (Leaflet)** : Tracé vectoriel précis des lignes réelles (*shapes*) et positionnement des gares routières.
-- **Moteur de recherche d'arrêts** : Autocomplétion tolérante aux fautes, gestion des accents et support des synonymes internationaux (ex. *Praha / Prague*, *München / Munich*).
-- **Regroupement d'arrêts (*Master Stops*)** : Consolidation des arrêts secondaires (ex. *Bercy Seine*, *La Défense*, *Orly*) sous l'arrêt principal de la métropole.
-- **Internationalisation SSR (30 langues)** : Traduction complète de l'interface, gestion des slugs traduits par pays et balises SEO (`hreflang`, Open Graph, canonical).
-- **Export Open Data** : Téléchargement direct d'une archive GTFS unifiée (`unified_gtfs.zip`) et d'une base SQLite optimisée.
-- **Zéro framework JS lourd** : Conçu en Vanilla JavaScript et CSS sur-mesure pour un chargement immédiat et une empreinte minimale.
+- **Accueil minimaliste (`/`)** — Animation du logo SVG, recherche instantanée avec autocomplétion clavier, recherches récentes / villes suggérées et bascule jour/nuit.
+- **Carte unifiée interactive (`/carte`)** :
+  - **Départs directs (1 à 4 villes)** : couverture complète des régions européennes (NUTS-2 + Ukraine, Moldavie, Bosnie-Herzégovine, Andorre, Biélorussie) et réseau coloré par durée de trajet direct (`< 3h`, `3–6h`, `6–10h`, `> 10h`).
+  - **Destinations & Lignes complètes** : exploration par ville accessible ou par ligne complète de bout en bout (`Origine → Terminus`), avec isolement visuel du tracé sur la carte au clic.
+  - **Filtres avancés** : durée maximale, choix d'une date précise (bornée à la validité du GTFS), sélecteur de **week-end (`Ven → Dim`)** sur toute la fenêtre GTFS, **retour direct garanti** et opérateurs.
+  - **Horaires locaux & jours de circulation** : conversion automatique des horaires GTFS UTC vers le fuseau horaire local de chaque ville de départ (`stop_timezone` IANA avec gestion heure d'été / heure d'hiver), fréquences journalières/hebdomadaires, jours `L–D` et détection des **lignes nouvelles ou saisonnières**.
+  - **Point de rencontre direct** : destinations atteignables en un seul bus direct depuis deux villes A et B, avec jours de circulation communs.
+- **Expérience mobile & mode nuit** — Bottom-sheet tactile à 3 hauteurs glissable au doigt, gestion `viewport-fit=cover` / safe-areas, partage natif (`navigator.share`) et thème **Indigo Nocturne** synchronisé sur toute l'interface et la carte.
+- **Multilingue & SEO** — Rendu SSR en **31 langues** (`translations.json`), URLs localisées, `hreflang`, `sitemap.xml`, `robots.txt` et `/llms.txt`.
 
 ---
 
-## Architecture Technique
+## Installation locale
+
+### Prérequis
+- **Python 3.11+** (avec `pip`)
+
+### 1. Cloner le dépôt et installer les dépendances
+```bash
+git clone https://github.com/<votre-compte>/liniabus.git
+cd liniabus
+
+python3 -m venv .venv
+# macOS / Linux :
+source .venv/bin/activate
+# Windows (PowerShell) :
+# .venv\Scripts\Activate.ps1
+
+pip install -r requirements.txt
+```
+
+### 2. Générer la base GTFS locale
+Les fichiers générés (`output_gtfs/` et `static/downloads/`) ne sont pas versionnés sur GitHub. Lancez le pipeline ETL une première fois pour télécharger les flux GTFS ouverts configurés dans `config_data.py` et compiler la base SQLite :
+
+```bash
+python3 build_gtfs.py
+```
+
+*(Optionnel : vous pouvez aussi passer un ZIP local via `python3 build_gtfs.py --local-zip flixbus_eu=/chemin/vers/gtfs.zip`.)*
+
+### 3. Lancer le serveur
+```bash
+python3 app.py
+# Ou avec Gunicorn :
+gunicorn -w 1 --threads 4 --reload -b 127.0.0.1:5000 app:app
+```
+
+Ouvrez ensuite **http://127.0.0.1:5000**.
+
+---
+
+## Architecture technique
 
 ```
-Navigateur (Vanilla JS, Leaflet)
+Navigateur (Vanilla JS, Leaflet, thème jour/nuit, bottom-sheet mobile)
        │
        ▼  HTTP / API REST
 Serveur Flask (app.py)
-  ├── Rendu SSR Jinja2
-  ├── Sécurité CSP (Talisman) & Limiteur de requêtes
+  ├── Rendu SSR Jinja2 (31 langues via translations.json)
+  ├── Index mémoire léger (recherche, régions européennes & hubs SEO)
+  ├── Sécurité CSP (Flask-Talisman) & limitation de débit (Flask-Limiter)
   └── Cache mémoire (Flask-Caching)
        │
-       ▼  Requêtes SQL pré-indexées
-Base de données SQLite (output_gtfs/unified/gtfs.sqlite)
+       ▼  Requêtes SQL pré-indexées (mode lecture seule immutable)
+Base SQLite (output_gtfs/unified/gtfs.sqlite)
        ▲
-       │  Compilation périodique
+       │  Compilation en streaming (Python pur, sans pandas)
 Pipeline ETL (build_gtfs.py)
-  ├── Téléchargement GTFS (data.gouv.fr)
-  ├── Normalisation des identifiants (FLX-, BLA-)
-  └── Dédoublonnage et compression
+  ├── Téléchargement des flux GTFS configurés dans config_data.py
+  ├── Filtrage 100 % bus + calendrier actif + conversion fuseaux horaires IANA
+  ├── Normalisation urbaine (CITY_<slug>), table direct_links & suivi des nouveautés
+  └── Simplification Douglas-Peucker des shapes + export static/downloads/gtfs_unifie.zip
 ```
-
-### Composants
-| Composant | Technologie | Rôle |
-| :--- | :--- | :--- |
-| **Serveur web** | Python 3, Flask 3.1 | Routage, SSR, endpoints API et gestion de session |
-| **Base de données** | SQLite3 | Stockage relationnel pré-indexé et requêtage rapide |
-| **Traitement de données** | Pandas, NumPy | Pipeline ETL d'extraction, fusion et nettoyage GTFS |
-| **Interface** | HTML5, CSS3, Vanilla JS | Affichage réactif sans dépendances externes lourdes |
-| **Cartographie** | Leaflet 1.9 | Moteur cartographique et rendu des couches vectorielles |
-| **Sécurité** | Flask-Talisman, Limiter | En-têtes CSP stricts, protection XSS et rate limiting |
-| **Serveur de production** | Gunicorn | Serveur WSGI |
-
----
-
-## Pipeline de Traitement GTFS
-
-Le script `build_gtfs.py` met à jour les données à intervalles réguliers :
-
-```mermaid
-flowchart LR
-    A["Flux FlixBus"] --> C["Extraction & Normalisation"]
-    B["Flux BlaBlaCar"] --> C
-    C --> D["Fusion & Master Stops"]
-    D --> E["Suppression des doublons"]
-    E --> F["gtfs.sqlite"]
-    E --> G["unified_gtfs.zip"]
-```
-
-1. **Téléchargement** des flux officiels depuis `data.gouv.fr`.
-2. **Préfixage des identifiants** (`FLX-` pour FlixBus, `BLA-` pour BlaBlaCar Bus) pour éviter les collisions d'ID.
-3. **Agrégation urbaine** des arrêts d'une même agglomération.
-4. **Suppression des doublons** et calcul des correspondances.
-5. **Génération** de la base SQLite indexée et de l'archive ZIP GTFS téléchargeable.
 
 ---
 
@@ -114,62 +99,41 @@ flowchart LR
 
 | Endpoint | Méthode | Paramètres | Description |
 | :--- | :---: | :--- | :--- |
-| `/api/search_stops` | `GET` | `q` (texte) | Recherche d'arrêts et de villes avec support des synonymes |
-| `/api/connected_stops` | `GET` | `stop_id` (string) | Liste des villes reliées en direct depuis cet arrêt |
-| `/api/trip_details` | `GET` | `trip_id` (string) | Tracé géométrique complet (`shapes`) et arrêts desservis |
-| `/download/unified_gtfs.zip` | `GET` | — | Téléchargement de l'archive GTFS unifiée |
+| `/api/search_stops` | `GET` | `query` ou `q` | Recherche d'arrêts et villes (insensible aux accents + synonymes) |
+| `/api/stop_info/<stop_id>` | `GET` | `stop_id` | Détails d'un arrêt et lignes complètes passant par cette ville |
+| `/api/connected_stops/<stop_id>` | `GET` | `stop_id` | Villes reliées en direct et opérateurs disponibles |
+| `/api/trip_details/<trip_id>` | `GET` | `trip_id` | Arrêts desservis, tracé (`shape_points`), opérateur et jours de circulation |
+| `/api/features/isochrone` | `GET` | `stop_ids`, `max_min`, `date`, `weekend`, `roundtrip`, `operator` | Destinations directes (1 à 4 origines), régions et réseau filtré |
+| `/api/features/meeting_point` | `GET` | `stop_a`, `stop_b`, `date`, `weekend`, `operator` | Points de rencontre directs communs entre deux villes |
+| `/api/line_changes` | `GET` | `stop_ids` ou `stop_id` | Lignes nouvelles, saisonnières ou supprimées par rapport au snapshot précédent |
+| `/download/gtfs_unifie` | `GET` | — | Téléchargement de l'archive GTFS standard unifiée (`gtfs_unifie.zip`) |
 
 ---
 
-## Installation et Utilisation
+## Déploiement Docker & mise à jour mensuelle
 
-### Prérequis
-- Python 3.10 ou supérieur
-- pip
-
-### 1. Installation
-```bash
-git clone https://github.com/votre-compte/linia.git
-cd linia
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. Génération de la base de données
-```bash
-python3 build_gtfs.py
-```
-
-### 3. Lancement du serveur
-```bash
-python3 app.py
-```
-L'application est disponible sur `http://localhost:5000`.
-
----
-
-## Déploiement Docker
+### Docker
+Le `Dockerfile` exécute automatiquement `python build_gtfs.py` lors du build afin d'embarquer des données GTFS à jour :
 
 ```bash
 docker build -t linia .
 docker run -d -p 5000:5000 --name linia-app linia
 ```
 
+### GitHub Actions + Koyeb
+Le workflow `.github/workflows/update_gtfs.yml` déclenche automatiquement un redéploiement mensuel sur Koyeb (le 1er de chaque mois à 06:30 UTC, ou manuellement via `workflow_dispatch`) afin de reconstruire la base GTFS et mettre à jour les dates de validité.
+
+Secrets / variables attendus dans le dépôt GitHub :
+- Secret `KOYEB_API_TOKEN` : jeton API Koyeb
+- Variable `KOYEB_SERVICE` *(optionnelle)* : nom du service Koyeb (par défaut `liniabus/liniabus`)
+
 ---
 
-## Configuration
+## Ajouter un nouvel opérateur GTFS
 
-- `config_data.py` : Pôles majeurs (`TOP_HUBS`), slugs d'URL traduits (`URL_SLUGS`), synonymes de recherche (`SEARCH_SYNONYMS`).
-- `translations.json` : Fichier unique des traductions de l'interface pour les 30 langues supportées.
-
----
-
-## Sources des Données
-
-- **FlixBus** : Données GTFS ouvertes publiées sur data.gouv.fr.
-- **BlaBlaCar Bus** : Données GTFS ouvertes publiées sur data.gouv.fr.
-- **Cartographie** : Tuiles et données géographiques OpenStreetMap.
+1. Ajouter l'opérateur dans `OPERATORS` dans `config_data.py` (`id`, `name`, `color`, `hover`, `priority`, `prefixes`, `booking_urls`).
+2. Ajouter son ou ses flux dans `GTFS_SOURCES` dans `config_data.py` (`operator`, `url`, `prefix`).
+3. Reconstruire la base avec `python3 build_gtfs.py`.
 
 ---
 

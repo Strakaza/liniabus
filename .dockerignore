@@ -19,11 +19,11 @@ venv/
 Dockerfile
 .dockerignore
 
-# Generated data (rebuilt during docker build)
+# Generated data & local archives (rebuilt during docker build)
 output_gtfs/
 static/downloads/
 *.sqlite
-
+*.zip
 
 # Fichiers spécifiques à l'OS ou à l'éditeur
 .DS_Store

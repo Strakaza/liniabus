@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN python build_gtfs.py && rm -rf output_gtfs/temp_* output_gtfs/mapping
+RUN python build_gtfs.py && rm -rf output_gtfs/temp_*
 
 EXPOSE 5000
 

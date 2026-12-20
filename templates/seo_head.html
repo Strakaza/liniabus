@@ -1,21 +1,27 @@
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}">
 {# Title & meta description dynamiques #}
 <title>{{ page_title }}</title>
 <meta name="description" content="{{ page_description }}">
 
-{# Robots par défaut index/follow, surcharge possible plus tard #}
-<meta name="robots" content="index,follow">
+{# Robots (noindex, nofollow sur 404) #}
+<meta name="robots" content="{{ robots_meta | default('index,follow') }}">
 
 {# Canonical #}
+{% if canonical_url %}
 <link rel="canonical" href="{{ canonical_url }}">
+{% endif %}
 
 {# Open Graph #}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Linia">
+<meta property="og:title" content="{{ og_title }}">
+<meta property="og:description" content="{{ og_description }}">
+<meta property="og:url" content="{{ og_url }}">
 <meta property="og:image" content="https://www.liniabus.eu/static/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta name="twitter:image" content="https://www.liniabus.eu/static/og-image.png">
 {% if og_locale %}
 <meta property="og:locale" content="{{ og_locale }}">
 {% endif %}
@@ -30,15 +36,36 @@
 <meta name="twitter:url" content="{{ og_url }}">
 <meta name="twitter:title" content="{{ og_title }}">
 <meta name="twitter:description" content="{{ og_description }}">
-<meta name="twitter:image" content="https://www.liniabus.eu/static/logo.png">
+<meta name="twitter:image" content="https://www.liniabus.eu/static/og-image.png">
 
 {# PWA / assets #}
 <meta name="theme-color" content="#414283">
 <link rel="manifest" href="{{ url_for('static', filename='manifest.json') }}">
 <link rel="icon" type="image/png" href="{{ url_for('static', filename='logo.png') }}">
 
+{# Application synchrone du thème jour/nuit avant rendu pour éviter tout flash blanc #}
+<script>
+    (function () {
+        try {
+            var saved = localStorage.getItem('linia_theme');
+            var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            var theme = (saved === 'dark' || saved === 'light') ? saved : (prefersDark ? 'dark' : 'light');
+            if (theme === 'dark') {
+                document.documentElement.setAttribute('data-theme', 'dark');
+                var meta = document.querySelector('meta[name="theme-color"]');
+                if (meta) meta.setAttribute('content', '#131528');
+            }
+        } catch (e) {}
+    })();
+</script>
+
+{# Police Inter préconnectée (remplace @import bloquant) #}
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+
 {# CSS global #}
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=14">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=49">
 
 {# Hreflang alternates #}
 {% include 'hreflang.html' %}
@@ -50,11 +77,14 @@
 </script>
 {% endif %}
 
-{# Script i18n global #}
+{# Données globales i18n, opérateurs & validité GTFS #}
 <script id="linia-i18n-data" type="application/json">
 {
     "currentLang": {{ current_lang | tojson }},
-    "translations": {{ t_dict | tojson }}
+    "supportedLangs": {{ supported_langs | tojson }},
+    "translations": {{ t_dict | tojson }},
+    "operators": {{ operators_config | tojson }},
+    "feedMeta": {{ feed_meta | tojson }}
 }
 </script>
 <script>
@@ -64,11 +94,15 @@
             if (dataEl) {
                 const parsed = JSON.parse(dataEl.textContent);
                 window.CURRENT_LANG = parsed.currentLang;
+                window.SUPPORTED_LANGS = parsed.supportedLangs;
                 window.TRANSLATIONS = parsed.translations;
+                window.OPERATORS = parsed.operators;
+                window.FEED_META = parsed.feedMeta || {};
             }
         } catch (e) {
-            console.error('Error loading translations:', e);
+            console.error('Error loading page config:', e);
         }
     })();
 </script>
-<script src="{{ url_for('static', filename='i18n.js') }}" defer></script>
+<script src="{{ url_for('static', filename='utils.js') }}?v=21" defer></script>
+<script src="{{ url_for('static', filename='i18n.js') }}?v=17" defer></script>

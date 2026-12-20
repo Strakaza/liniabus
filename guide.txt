@@ -1,66 +1,38 @@
 # Linia Project - LLM Instructions (`llms.txt`)
 
-> Linia is a web application that provides a centralized interface to visualize and plan long-distance bus routes across Europe using FlixBus and BlaBlaCar Bus data.
+> Linia is a web application that provides a centralized interface to visualize and explore 100% direct long-distance bus routes across Europe from open multi-operator GTFS feeds.
 
-## 🤖 Context & Goal
-You are an AI assistant helping to build, maintain, and optimize **Linia**. This project relies heavily on Python (Flask backend), SQLite (for pre-compiled GTFS data), and Vanilla JS (frontend). 
+## Context & Goal
+Linia relies on Python (Flask backend), SQLite (pre-compiled read-only GTFS database), and Vanilla JS (frontend).
+The goal is to maintain a lightweight, SEO-optimized, multilingual (31 languages), responsive (desktop + mobile) web application without heavy frontend frameworks.
 
-The goal is to maintain a lightweight, heavily SEO-optimized, multilingual (30 languages), and blazing-fast web application without relying on heavy frontend frameworks (no React, no Vue).
+## Tech Stack & Architecture
+- **Backend:** Python 3.11+, Flask 3.1, Flask-Caching, Flask-Talisman, Flask-Limiter, SQLite3 (read-only `immutable=1`), `zoneinfo` + `tzdata`.
+- **Frontend:** HTML5, CSS3 (light + dark Indigo Nocturne theme, mobile 3-snap draggable bottom sheet), Vanilla JS (`utils.js`, `i18n.js`, `map.js`), Leaflet 1.9.
+- **Data Pipeline:** Pure-Python streaming ETL (`build_gtfs.py`) with 100% bus filtering (`route_type` bus/coach), IANA `stop_timezone` local-time + DST conversion, 50 km geo-clustered city aggregation with deterministic IDs (`CITY_<slug>`), directed `direct_links` aggregation, snapshot diffing (`line_changes`), and Douglas-Peucker shape simplification into `output_gtfs/unified/gtfs.sqlite` and standard `static/downloads/gtfs_unifie.zip`.
+- **Server/Deployment:** Gunicorn in Docker on Koyeb, hosted at `https://www.liniabus.eu`, with monthly GitHub Actions redeploy (`.github/workflows/update_gtfs.yml`).
+- **Localization (i18n):** SSR architecture driven by `translations.json` for 31 languages.
 
-## 🛠️ Tech Stack & Architecture
+## Key Files & Directories
+- `app.py`: Flask core (SSR routing, multilingual SEO, in-memory search/region/hub index, `/api/*` endpoints, `/sitemap.xml`, `/llms.txt`).
+- `build_gtfs.py`: Pure-Python multi-operator GTFS ETL script.
+- `config_data.py`: Single source of truth for `OPERATORS`, `GTFS_SOURCES`, `TOP_HUBS`, `URL_SLUGS`, `SEARCH_SYNONYMS`, `SEO_CONFIG`, `SUPPORTED_LANGS`, and `LANDING_BG_CITIES`.
+- `translations.json`: Single source of truth for all UI and dynamic SEO strings across 31 languages.
+- `templates/`: Jinja2 HTML templates (`seo_head.html`, `hreflang.html`, `landing.html`, `map.html`, `about.html`, `legal.html`, `404.html`).
+- `static/`: Frontend scripts (`utils.js`, `i18n.js`, `map.js`), CSS (`style.css`), European regions GeoJSON (`europe_regions.geojson`, 361 regions covering 100% of stops), PWA `manifest.json`, `robots.txt`, and optimized media assets.
 
-- **Backend:** Python 3, Flask, Flask-Caching, SQLite3.
-- **Frontend:** HTML5, CSS3, Vanilla JS, Leaflet/Mapbox for interactive maps.
-- **Data Pipeline:** Pandas (`build_gtfs.py`) processes, sanitizes, and unifies incoming GTFS datasets into an optimized `gtfs.sqlite` database.
-- **Server/Deployment:** Gunicorn, hosted at `liniabus.eu`. 
-- **Localization (i18n):** SSR (Server-Side Rendering) architecture driven by a massive `translations.json` dictionary containing UI translations for 30 languages.
+## Adding a New GTFS Operator
+1. Add an entry in `OPERATORS` inside `config_data.py` (`id`, `name`, `color`, `hover`, `priority`, `prefixes`, `booking_urls`).
+2. Add its feed(s) in `GTFS_SOURCES` inside `config_data.py` (`operator`, `url`, `prefix`).
+3. Rebuild with `python3 build_gtfs.py` (or test locally via `--local-zip key=file.zip`).
 
-## 📁 Key Files & Directories
-
-- `app.py`: The main Flask core. Contains routing, API endpoints (`/api/*`), SEO metadata generation (`get_seo_meta`), dynamic page rendering (City pages, Route A to B pages), and SQLite database interactions.
-- `build_gtfs.py`: The ETL script. Downloads, extracts, processes, cleanses, and merges multiple GTFS feeds into a single optimized SQLite database (`output_gtfs/unified/gtfs.sqlite`).
-- `config_data.py`: Stores static configurations, such as top cities (`TOP_HUBS`), SEO dictionaries, base URLs, translations for URL slugs (`URL_SLUGS`), and supported languages.
-- `translations.json`: The single source of truth for UI translations. Always append new translation keys here rather than hardcoding in templates.
-- `templates/`: Jinja2 HTML templates (`landing.html`, `map.html`, `404.html`, etc.). Templates use the `t()` helper injected by `app.py` for translations.
-- `static/`: Contains frontend assets (JavaScript files, CSS stylesheets, images).
-
-## 🧠 Core Guidelines for LLMs
-
-1. **Translations (i18n):** 
-   - All user-facing strings MUST be localized using keys from `translations.json`. 
-   - If you add or modify a string, you MUST update `translations.json` for **all 30 supported languages**. 
-   - In Python/Jinja templates, use the `t('key_name')` function. In JS, rely on the `translations` object if injected.
-
-2. **Database & GTFS Queries:** 
-   - The SQLite database (`gtfs.sqlite`) is **read-only** in production, compiled ahead of time by `build_gtfs.py`. 
-   - SQL queries in `app.py` MUST be highly optimized (use indexes where appropriate, though the DB is mostly pre-indexed by the build script). 
-   - Primary keys like `stop_id`, `route_id`, and `trip_id` are stored and treated as `strings` (since GTFS IDs are often alphanumeric, e.g., `FLX-...` or `BLA-...`).
-
-3. **SEO & Routing (Critical):** 
-   - The project relies heavily on SSR for SEO scoring. 
-   - When adding or modifying routes in `app.py`, ensure that `hreflang` tags, `canonical_url`, and Open Graph (`<meta property="og:...">`) properties are correctly maintained in `_render_page()` and `get_seo_meta()`.
-   - URL slugs for cities and pages are translated. Use `get_translated_slug()` and `build_lang_urls()`.
-
-4. **Performance & Caching:** 
-   - `app.py` uses `Flask-Caching` for API endpoints (`@cache.cached()`). 
-   - Ensure that cache timeouts are respected when modifying data structures. 
-   - Keep frontend asset sizes (CSS/JS) minimal.
-
-5. **Frontend Philosophy:** 
-   - **No Frameworks:** Avoid adding React/Vue/Angular/Tailwind unless explicitly requested. Rely on Vanilla JavaScript and custom CSS. 
-   - DOM manipulation should be clean and efficient. Keep CSS minimal and responsive.
-
-6. **Logging & Tracking:** 
-   - `app.py` has a robust logging middleware (`log_request_info()`) that classifies bots vs. users (`[🤖 BOT]` vs `[👤 USER]`), captures the `User-Agent`, and logs search queries (`Query: ...`). 
-   - Do not accidentally bypass this when adding new routes.
-
-## 🗄️ Database Schema Schema (`gtfs.sqlite`)
-
-The `build_gtfs.py` script generates an SQLite DB containing standard GTFS tables:
-- `stops` (stop_id, stop_name, stop_lat, stop_lon)
-- `routes` (route_id, route_short_name, route_long_name, route_type)
-- `trips` (trip_id, route_id, service_id, trip_headsign, shape_id)
-- `stop_times` (trip_id, arrival_time, departure_time, stop_id, stop_sequence)
-- `shapes` (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence)
-
-*Note: IDs (like `route_id`) often start with an operator prefix (e.g., `FLX-` for Flixbus, `BLA-` for BlaBlaCar) added during the ETL process.*
+## Database Schema (`output_gtfs/unified/gtfs.sqlite`)
+- `metadata` (key, value) — feed validity window (`feed_min_date`, `feed_max_date`, `built_at`, counts).
+- `agency` (agency_id, agency_name, agency_url, agency_timezone, agency_lang, agency_phone, agency_fare_url, agency_email, operator_id)
+- `stops` (stop_id, stop_name, stop_lat, stop_lon, location_type, parent_station, stop_slug, stop_name_search)
+- `routes` (route_id, agency_id, route_short_name, route_long_name, route_type, operator_id)
+- `trips` (trip_id, route_id, service_id, trip_headsign, shape_id, stop_count, operator_id, days_mask, departures_per_week, avg_daily_departures, first_departure_min, last_departure_min, is_seasonal, valid_from, valid_to)
+- `stop_times` (trip_id, stop_id, arrival_time, departure_time, stop_sequence)
+- `direct_links` (origin_id, dest_id, operator_id, min_duration_min, departures_per_week, avg_daily_departures, first_departure_min, last_departure_min, days_mask, date_bitmap, valid_from, valid_to, is_seasonal, has_return, sample_trip_id)
+- `line_changes` (origin_id, dest_id, operator_id, change_type, details)
+- `shapes` (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) — `WITHOUT ROWID`, simplified via Douglas-Peucker.

@@ -101,9 +101,9 @@
         }
 
         .warning-text {
-            color: #ffb86c;
-            /* Orange rétro doux */
-            text-shadow: 0 0 10px rgba(255, 184, 108, 0.8);
+            color: #74a5ff;
+            /* Bleu Linia version Rétro */
+            text-shadow: 0 0 10px rgba(116, 165, 255, 0.8);
         }
 
         /* --- CENTRE/BAS : MESSAGE ERREUR --- */
@@ -147,8 +147,8 @@
 
         .cmd-link {
             font-size: 1.8rem;
-            color: #ffb86c;
-            /* Orange Linia version Rétro */
+            color: #74a5ff;
+            /* Bleu Linia version Rétro */
             text-decoration: none;
             border: 2px solid transparent;
             padding: 5px 10px;
@@ -158,9 +158,9 @@
         }
 
         .cmd-link:hover {
-            background-color: #ffb86c;
+            background-color: #74a5ff;
             color: #000;
-            box-shadow: 0 0 15px #ffb86c;
+            box-shadow: 0 0 15px #74a5ff;
             text-shadow: none;
         }
 
@@ -213,7 +213,7 @@
 
         <!-- Contenu principal -->
         <div class="main-content">
-            <h1>{{ t('err_404_title').replace(' 404', '') }}<br>404<span class="cursor"></span></h1>
+            <h1>{{ t('err_404_title').replace('404', '').strip() }}<br>404<span class="cursor"></span></h1>
 
             <p>
                 {{ t('err_404_not_found') }}<br>
@@ -223,7 +223,7 @@
             <!-- Actions -->
             <div class="command-list">
                 <a href="{{ url_for_page('home') }}" class="cmd-link">{{ t('err_404_back_home') }}</a>
-                <a href="{{ url_for_page('planner') }}" class="cmd-link">{{ t('err_404_plan_itinerary') }}</a>
+                <a href="{{ url_for_page('map') }}" class="cmd-link">{{ t('err_404_map') }}</a>
             </div>
         </div>
     </div>
