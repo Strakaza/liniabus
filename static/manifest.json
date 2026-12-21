@@ -1,6 +1,6 @@
 {
-    "name": "Linia - European Direct Bus Map",
-    "short_name": "Linia",
+    "name": "Liniabus - European Direct Bus Map",
+    "short_name": "Liniabus",
     "description": "Explore direct long-distance European bus departures by travel time, operating days, and direct meeting points.",
     "start_url": "/",
     "display": "standalone",
@@ -23,7 +23,7 @@
             "src": "/static/og-image.png",
             "sizes": "1200x630",
             "type": "image/png",
-            "label": "Linia European Bus Map Interface"
+            "label": "Liniabus European Bus Map Interface"
         }
     ],
     "shortcuts": [

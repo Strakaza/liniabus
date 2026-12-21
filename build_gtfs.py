@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Pipeline ETL GTFS multi-opérateurs pour Linia (100 % bus, direct_links orientés, calendrier exact, SQLite + ZIP GTFS)."""
+"""Pipeline ETL GTFS multi-opérateurs pour Liniabus (100 % bus, direct_links orientés, calendrier exact, SQLite + ZIP GTFS)."""
 
 import argparse
 import csv
@@ -1690,7 +1690,7 @@ def write_gtfs_zip(
 
 
 def build(sources: dict[str, dict], prev_snapshot_override: str | None = None, save_snapshot: bool = True) -> None:
-    logger.info("=== DÉBUT DU PIPELINE GTFS LINIA (100 % BUS, MULTI-OPÉRATEURS, ORIENTÉ) ===")
+    logger.info("=== DÉBUT DU PIPELINE GTFS LINIABUS (100 % BUS, MULTI-OPÉRATEURS, ORIENTÉ) ===")
     os.makedirs(UNIFIED_DIR, exist_ok=True)
     os.makedirs(STATIC_DOWNLOADS_DIR, exist_ok=True)
 
@@ -2121,7 +2121,7 @@ def build(sources: dict[str, dict], prev_snapshot_override: str | None = None, s
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Compile les flux GTFS bus européens de Linia en SQLite et ZIP.")
+    parser = argparse.ArgumentParser(description="Compile les flux GTFS bus européens de Liniabus en SQLite et ZIP.")
     parser.add_argument(
         "--local-zip",
         action="append",

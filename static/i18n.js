@@ -105,7 +105,7 @@ const i18n = {
     setLang(lang) {
         const supported = this.SUPPORTED_LANGS;
         if (!supported.includes(lang)) {
-            console.error('Linia i18n: Unknown language', lang);
+            console.error('Liniabus i18n: Unknown language', lang);
             lang = 'fr';
         }
 

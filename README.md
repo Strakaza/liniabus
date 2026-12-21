@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/linia-logo-purple.svg" alt="Linia Logo" width="380" />
+  <img src="static/linia-logo-purple.svg" alt="Liniabus Logo" width="380" />
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@
 
 ## Description du Projet
 
-Linia agrège, normalise et cartographie les lignes d'autocars longue distance en Europe à partir de flux ouverts au format **GTFS** (100 % bus). L'application est conçue autour des **liaisons directes sans correspondance** : à partir d'une ou plusieurs villes, elle calcule les destinations accessibles, les régions européennes couvertes et le détail de chaque ligne.
+Liniabus agrège, normalise et cartographie les lignes d'autocars longue distance en Europe à partir de flux ouverts au format **GTFS** (100 % bus). L'application est conçue autour des **liaisons directes sans correspondance** : à partir d'une ou plusieurs villes, elle calcule les destinations accessibles, les régions européennes couvertes et le détail de chaque ligne.
 
 ### Principes de conception
 - **Consolidation urbaine (`CITY_<slug>`)** : regroupement géographique des arrêts physiques d'une même agglomération (gares routières, aéroports, arrêts périphériques) sous un identifiant déterministe, tout en conservant les liaisons orientées réelles.
@@ -152,8 +152,8 @@ python3 app.py
 Le `Dockerfile` exécute automatiquement `python build_gtfs.py` au moment du build afin d'embarquer une base fraîchement compilée :
 
 ```bash
-docker build -t linia .
-docker run -d -p 5000:5000 --name linia-app linia
+docker build -t liniabus .
+docker run -d -p 5000:5000 --name liniabus-app liniabus
 ```
 
 Le workflow `.github/workflows/update_gtfs.yml` redéploie le service Koyeb le 1er de chaque mois (variables/secrets GitHub : `KOYEB_API_TOKEN`, `KOYEB_SERVICE`).

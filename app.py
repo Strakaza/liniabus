@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Serveur Flask principal de Linia : routage multilingue SSR, SEO, API GTFS et sécurité."""
+"""Serveur Flask principal de Liniabus : routage multilingue SSR, SEO, API GTFS et sécurité."""
 
 import itertools
 import json
@@ -689,10 +689,10 @@ def get_seo_meta(page_key: str, lang: str, path_slug: str | None = None) -> dict
     lang_urls = build_lang_urls(page_key, path_slug=path_slug)
     current_url = lang_urls.get(lang, BASE_URL + "/")
 
-    title = lang_conf.get("title", "Linia")
+    title = lang_conf.get("title", "Liniabus")
     description = lang_conf.get(
         "description",
-        "Linia — Carte interactive des bus directs longue distance en Europe.",
+        "Liniabus — Carte interactive des bus directs longue distance en Europe.",
     )
     og_locale, og_locale_alternates = get_og_locales(lang)
 
@@ -715,7 +715,7 @@ def get_structured_data(page_key: str, lang: str, current_url: str) -> str | Non
         data.append({
             "@context": "https://schema.org",
             "@type": "Organization",
-            "name": "Linia",
+            "name": "Liniabus",
             "url": BASE_URL + "/",
             "logo": BASE_URL + "/static/logo.png",
         })
@@ -723,7 +723,7 @@ def get_structured_data(page_key: str, lang: str, current_url: str) -> str | Non
         data.append({
             "@context": "https://schema.org",
             "@type": "WebSite",
-            "name": "Linia - European Direct Bus Map",
+            "name": "Liniabus - European Direct Bus Map",
             "url": BASE_URL + "/",
             "potentialAction": {
                 "@type": "SearchAction",
@@ -735,11 +735,11 @@ def get_structured_data(page_key: str, lang: str, current_url: str) -> str | Non
         data.append({
             "@context": "https://schema.org",
             "@type": "WebApplication",
-            "name": "Linia",
+            "name": "Liniabus",
             "description": "Interactive European direct bus map by travel time, with travel date, weekend, round-trip, and multi-origin filters, plus two-city direct meeting point explorer.",
             "url": current_url,
             "applicationCategory": "TravelApplication",
-            "provider": {"@type": "Organization", "name": "Linia", "url": BASE_URL + "/"},
+            "provider": {"@type": "Organization", "name": "Liniabus", "url": BASE_URL + "/"},
             "areaServed": {"@type": "AdministrativeArea", "name": "Europe"},
         })
     if page_key == "about":
@@ -765,7 +765,7 @@ def get_structured_data(page_key: str, lang: str, current_url: str) -> str | Non
             ],
         })
     if page_key in {"home", "map", "about", "legal"}:
-        items = [{"@type": "ListItem", "position": 1, "name": "Linia", "item": BASE_URL + "/"}]
+        items = [{"@type": "ListItem", "position": 1, "name": "Liniabus", "item": BASE_URL + "/"}]
         if page_key != "home":
             name_map = {"map": "Map", "about": "About", "legal": "Legal"}
             items.append({
@@ -1764,7 +1764,7 @@ def page_not_found(e):
     path_parts = [p for p in request.path.strip("/").split("/") if p]
     lang = path_parts[0] if path_parts and path_parts[0] in SUPPORTED_LANGS else DEFAULT_LANG
     desc_404 = translate_text(lang, "err_404_not_found")
-    title_404 = "404 - Linia"
+    title_404 = "404 - Liniabus"
 
     seo_meta_override = {
         "page_title": title_404,

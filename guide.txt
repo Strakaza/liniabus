@@ -1,9 +1,9 @@
-# Linia Project - LLM Instructions (`llms.txt`)
+# Liniabus Project - LLM Instructions (`llms.txt`)
 
-> Linia is a web application that provides a centralized interface to visualize and explore 100% direct long-distance bus routes across Europe from open multi-operator GTFS feeds.
+> Liniabus is a web application that provides a centralized interface to visualize and explore 100% direct long-distance bus routes across Europe from open multi-operator GTFS feeds.
 
 ## Context & Goal
-Linia relies on Python (Flask backend), SQLite (pre-compiled read-only GTFS database), and Vanilla JS (frontend).
+Liniabus relies on Python (Flask backend), SQLite (pre-compiled read-only GTFS database), and Vanilla JS (frontend).
 The goal is to maintain a lightweight, SEO-optimized, multilingual (31 languages), responsive (desktop + mobile) web application without heavy frontend frameworks.
 
 ## Tech Stack & Architecture

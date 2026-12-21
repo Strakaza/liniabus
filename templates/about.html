@@ -8,8 +8,8 @@
 <body>
     <div class="about-page">
         <nav class="about-nav">
-            <a class="nav-brand" href="{{ url_for_page('home') }}" aria-label="Linia">
-                <img src="{{ url_for('static', filename='linia-logo.svg') }}" alt="Linia" class="nav-logo" width="1028"
+            <a class="nav-brand" href="{{ url_for_page('home') }}" aria-label="Liniabus">
+                <img src="{{ url_for('static', filename='linia-logo.svg') }}" alt="Liniabus" class="nav-logo" width="1028"
                     height="388">
             </a>
             <div style="flex-grow: 1;"></div>
@@ -139,7 +139,7 @@
                         <details class="editorial-faq-item">
                             <summary>{{ t('faq_report_q') }}</summary>
                             <div class="editorial-faq-answer">
-                                {% set github_btn = '<a href="https://github.com/Strakaza/linia" target="_blank" rel="noopener noreferrer"
+                                {% set github_btn = '<a href="https://github.com/Strakaza/liniabus" target="_blank" rel="noopener noreferrer"
                                     class="btn-github" title="' ~ t('github_hover_prefix') ~ ' GitHub"><svg width="15" height="15" viewBox="0 0 16 16" fill="none"
                                         xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
                                         <path

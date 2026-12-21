@@ -1,4 +1,4 @@
-// Contrôleur unifié de la carte Linia : Départs directs (Destinations + Lignes) & Point de rencontre
+// Contrôleur unifié de la carte Liniabus : Départs directs (Destinations + Lignes) & Point de rencontre
 document.addEventListener('DOMContentLoaded', function () {
     const {
         escapeHTML,
@@ -423,7 +423,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (navigator.share && isMobileLayout()) {
             try {
                 await navigator.share({
-                    title: title || document.title || 'Linia',
+                    title: title || document.title || 'Liniabus',
                     url
                 });
                 return;
@@ -438,7 +438,7 @@ document.addEventListener('DOMContentLoaded', function () {
     if (panelShareBtn) {
         panelShareBtn.addEventListener('click', () => {
             const primary = getPrimaryOrigin();
-            const shareTitle = primary ? `Linia — ${primary.stop_name}` : 'Linia';
+            const shareTitle = primary ? `Liniabus — ${primary.stop_name}` : 'Liniabus';
             shareCurrentUrl(buildCurrentShareUrl(), shareTitle);
         });
     }
@@ -2852,7 +2852,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 shareTripBtn.addEventListener('click', () => {
                     shareCurrentUrl(
                         buildCurrentShareUrl(currentDetailContext),
-                        `Linia — ${srcOrigin.stop_name} → ${dest.stop_name}`
+                        `Liniabus — ${srcOrigin.stop_name} → ${dest.stop_name}`
                     );
                 });
             }
@@ -2950,7 +2950,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 shareLineBtn.addEventListener('click', () => {
                     shareCurrentUrl(
                         buildCurrentShareUrl(currentDetailContext),
-                        `Linia — ${detailTitle.textContent}`
+                        `Liniabus — ${detailTitle.textContent}`
                     );
                 });
             }
@@ -3107,7 +3107,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 shareDetBtn.addEventListener('click', () => {
                     shareCurrentUrl(
                         buildCurrentShareUrl(currentDetailContext),
-                        `Linia — ${m.stop_name}`
+                        `Liniabus — ${m.stop_name}`
                     );
                 });
             }

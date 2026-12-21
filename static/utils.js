@@ -1,4 +1,4 @@
-// Shared frontend helpers for Linia (XSS escaping, operator registry, geometry, schedules & autocomplete)
+// Shared frontend helpers for Liniabus (XSS escaping, operator registry, geometry, schedules & autocomplete)
 (function (global) {
     const FALLBACK_OPERATOR = {
         id: 'other',
