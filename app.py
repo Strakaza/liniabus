@@ -17,7 +17,6 @@ from datetime import date, timedelta
 from urllib.parse import urlencode, urlparse
 from xml.sax.saxutils import escape as xml_escape
 
-import requests
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory
 from flask_caching import Cache
 from flask_cors import CORS
@@ -88,9 +87,7 @@ if koyeb_public_domain:
 # --- ANALYTICS (UMAMI CLOUD) & AFFILIATION (AWIN) VIA VARIABLES D'ENV ---
 UMAMI_WEBSITE_ID = os.environ.get("UMAMI_WEBSITE_ID", "b5b52579-8878-43ab-8d24-9d105f2f3874").strip()
 UMAMI_SCRIPT_URL = os.environ.get("UMAMI_SCRIPT_URL", "https://cloud.umami.is/script.js").strip()
-UMAMI_COLLECT_URL = os.environ.get("UMAMI_COLLECT_URL", "https://gateway.umami.is/api/send").strip()
 UMAMI_DOMAINS = os.environ.get("UMAMI_DOMAINS", "liniabus.eu,www.liniabus.eu").strip()
-UMAMI_ALLOW_LOCAL = os.environ.get("UMAMI_ALLOW_LOCAL", "").strip().lower() in {"1", "true", "yes"}
 AWIN_PUBLISHER_ID = os.environ.get("AWIN_PUBLISHER_ID", "").strip()
 
 
@@ -123,9 +120,6 @@ connect_src_origins = [
     "https://gateway.umami.is",
     "https://api-gateway.umami.dev",
 ]
-custom_umami_collect_origin = _origin_from_url(UMAMI_COLLECT_URL)
-if custom_umami_collect_origin and custom_umami_collect_origin not in connect_src_origins:
-    connect_src_origins.append(custom_umami_collect_origin)
 
 csp = {
     "default-src": "'self'",
@@ -1795,72 +1789,9 @@ def _resolve_operator_outbound_url(
     return target_url, "direct"
 
 
-def _send_umami_server_event(
-    event_name: str,
-    url_path: str,
-    title: str,
-    data: dict,
-    user_agent: str,
-    language: str,
-    referrer: str,
-    request_host: str,
-) -> None:
-    """Envoie un événement côté serveur à Umami Cloud (non bloquant, résistant aux adblockers)."""
-    website_id = os.environ.get("UMAMI_WEBSITE_ID", UMAMI_WEBSITE_ID).strip()
-    if not website_id:
-        return
-
-    host_clean = (request_host or "").split(":")[0].lower()
-    is_local = host_clean in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
-    if is_local and not UMAMI_ALLOW_LOCAL:
-        return
-
-    canonical_host = urlparse(BASE_URL).hostname or "www.liniabus.eu"
-    hostname = host_clean if host_clean.endswith("liniabus.eu") else canonical_host
-    collect_url = os.environ.get("UMAMI_COLLECT_URL", UMAMI_COLLECT_URL).strip() or "https://gateway.umami.is/api/send"
-
-    payload = {
-        "type": "event",
-        "payload": {
-            "website": website_id,
-            "hostname": hostname,
-            "language": (language or "fr")[:16],
-            "referrer": (referrer or "")[:250],
-            "screen": "",
-            "title": title[:100],
-            "url": url_path[:200],
-            "name": event_name[:50],
-            "data": {k: v for k, v in data.items() if v not in (None, "")},
-        },
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": user_agent or "Mozilla/5.0 (compatible; LiniabusServer/1.0)",
-    }
-
-    def _post():
-        candidates = [collect_url]
-        for fallback in ("https://api-gateway.umami.dev/api/send", "https://cloud.umami.is/api/send"):
-            if fallback not in candidates:
-                candidates.append(fallback)
-        last_err = None
-        for endpoint in candidates:
-            try:
-                resp_umami = requests.post(endpoint, json=payload, headers=headers, timeout=2.5)
-                if 200 <= resp_umami.status_code < 300:
-                    return
-                last_err = f"HTTP {resp_umami.status_code} on {endpoint}"
-            except Exception as exc:
-                last_err = f"{exc} on {endpoint}"
-        if last_err:
-            app.logger.warning(f"Umami server event failed: {last_err}")
-
-    threading.Thread(target=_post, daemon=True).start()
-
-
 @app.route("/go/<operator_id>", methods=["GET"])
 def outbound_operator_redirect(operator_id: str):
-    """Redirection sortante traçable vers l'opérateur (prête pour Awin, comptage serveur Umami)."""
+    """Redirection sortante propre vers l'opérateur (prête pour Awin, sans traitement d'IP)."""
     op_key = (operator_id or "").strip().lower()
     if op_key not in OPERATORS:
         abort(404)
@@ -1875,36 +1806,10 @@ def outbound_operator_redirect(operator_id: str):
     if not target_url:
         abort(404)
 
-    user_agent = _sanitize_log(request.headers.get("User-Agent", ""))
-    is_bot = any(k in user_agent.lower() for k in BOT_KEYWORDS)
-    referer = _sanitize_log(request.referrer or "")
-
     app.logger.info(
         f"[OUTBOUND] op={op_key} mode={mode} ctx={ctx} lang={lang} "
-        f"from='{origin}' to='{dest}' bot={is_bot}"
+        f"from='{origin}' to='{dest}' bot={_is_bot_request()}"
     )
-
-    if not is_bot:
-        op_name = OPERATORS[op_key].get("name", op_key)
-        accept_lang = (request.headers.get("Accept-Language") or "").split(",")[0].strip() or lang
-        _send_umami_server_event(
-            event_name="outbound_click",
-            url_path=f"/go/{op_key}",
-            title=f"Outbound {op_name}",
-            data={
-                "operator": op_key,
-                "from": origin,
-                "to": dest,
-                "route": f"{origin} -> {dest}" if (origin and dest) else "",
-                "lang": lang,
-                "ctx": ctx,
-                "mode": mode,
-            },
-            user_agent=user_agent,
-            language=accept_lang,
-            referrer=referer,
-            request_host=request.host,
-        )
 
     resp = redirect(target_url, code=302)
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"

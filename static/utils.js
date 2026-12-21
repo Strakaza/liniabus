@@ -104,12 +104,43 @@
     function buildBookingLinkHTML(opId, label, variant = 'button', context = {}) {
         const url = getOperatorBookingUrl(opId, context);
         if (!url) return '';
+        const op = getOperatorInfo(opId);
         const safeUrl = escapeHTML(url);
         const safeLabel = escapeHTML(label);
+        const safeOp = escapeHTML(op && op.id ? op.id : opId);
+        const safeFrom = escapeHTML((context && context.from) ? String(context.from).slice(0, 80) : '');
+        const safeTo = escapeHTML((context && context.to) ? String(context.to).slice(0, 80) : '');
+        const safeCtx = escapeHTML((context && context.ctx) ? String(context.ctx).slice(0, 20) : 'direct');
+        const trackAttrs = `data-track-outbound="1" data-track-op="${safeOp}" data-track-from="${safeFrom}" data-track-to="${safeTo}" data-track-ctx="${safeCtx}"`;
         if (variant === 'inline') {
-            return `<a class="linia-ext-price-link" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow"><span>${safeLabel}</span><span aria-hidden="true">↗</span></a>`;
+            return `<a class="linia-ext-price-link" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow" ${trackAttrs}><span>${safeLabel}</span><span aria-hidden="true">↗</span></a>`;
         }
-        return `<a class="linia-ext-price-btn" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow"><span class="linia-ext-price-main"><span>${safeLabel}</span></span><span class="linia-ext-price-arrow" aria-hidden="true">↗</span></a>`;
+        return `<a class="linia-ext-price-btn" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow" ${trackAttrs}><span class="linia-ext-price-main"><span>${safeLabel}</span></span><span class="linia-ext-price-arrow" aria-hidden="true">↗</span></a>`;
+    }
+
+    function handleOutboundLinkClick(event) {
+        try {
+            if (event.type === 'auxclick' && event.button !== 1) return;
+            const link = event.target && event.target.closest ? event.target.closest('a[data-track-outbound="1"]') : null;
+            if (!link) return;
+            const op = link.getAttribute('data-track-op') || '';
+            const from = link.getAttribute('data-track-from') || '';
+            const to = link.getAttribute('data-track-to') || '';
+            const ctx = link.getAttribute('data-track-ctx') || 'direct';
+            trackEvent('outbound_click', {
+                operator: op,
+                from,
+                to,
+                route: (from && to) ? `${from} -> ${to}` : '',
+                ctx,
+                lang: (global.CURRENT_LANG || 'fr').toString().trim()
+            });
+        } catch (_e) {}
+    }
+
+    if (typeof document !== 'undefined') {
+        document.addEventListener('click', handleOutboundLinkClick);
+        document.addEventListener('auxclick', handleOutboundLinkClick);
     }
 
     function showToast(toastContainer, message, type = 'info', duration = 3500) {
