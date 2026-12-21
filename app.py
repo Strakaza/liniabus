@@ -14,8 +14,10 @@ import threading
 import unicodedata
 from contextlib import closing
 from datetime import date, timedelta
+from urllib.parse import urlencode, urlparse
 from xml.sax.saxutils import escape as xml_escape
 
+import requests
 from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory
 from flask_caching import Cache
 from flask_cors import CORS
@@ -83,14 +85,51 @@ img_src_origins = [
 if koyeb_public_domain:
     img_src_origins.append(f"https://{koyeb_public_domain}")
 
+# --- ANALYTICS (UMAMI CLOUD) & AFFILIATION (AWIN) VIA VARIABLES D'ENV ---
+UMAMI_WEBSITE_ID = os.environ.get("UMAMI_WEBSITE_ID", "b5b52579-8878-43ab-8d24-9d105f2f3874").strip()
+UMAMI_SCRIPT_URL = os.environ.get("UMAMI_SCRIPT_URL", "https://cloud.umami.is/script.js").strip()
+UMAMI_COLLECT_URL = os.environ.get("UMAMI_COLLECT_URL", "https://gateway.umami.is/api/send").strip()
+UMAMI_DOMAINS = os.environ.get("UMAMI_DOMAINS", "liniabus.eu,www.liniabus.eu").strip()
+UMAMI_ALLOW_LOCAL = os.environ.get("UMAMI_ALLOW_LOCAL", "").strip().lower() in {"1", "true", "yes"}
+AWIN_PUBLISHER_ID = os.environ.get("AWIN_PUBLISHER_ID", "").strip()
+
+
+def _origin_from_url(url: str) -> str | None:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    except Exception:
+        pass
+    return None
+
+
+script_src_origins = [
+    "'self'",
+    "'unsafe-inline'",
+    "https://cdn.jsdelivr.net",
+    "https://unpkg.com",
+    "https://cloud.umami.is",
+]
+custom_umami_script_origin = _origin_from_url(UMAMI_SCRIPT_URL)
+if custom_umami_script_origin and custom_umami_script_origin not in script_src_origins:
+    script_src_origins.append(custom_umami_script_origin)
+
+connect_src_origins = [
+    "'self'",
+    "https://unpkg.com",
+    "https://router.project-osrm.org",
+    "https://cloud.umami.is",
+    "https://gateway.umami.is",
+    "https://api-gateway.umami.dev",
+]
+custom_umami_collect_origin = _origin_from_url(UMAMI_COLLECT_URL)
+if custom_umami_collect_origin and custom_umami_collect_origin not in connect_src_origins:
+    connect_src_origins.append(custom_umami_collect_origin)
+
 csp = {
     "default-src": "'self'",
-    "script-src": [
-        "'self'",
-        "'unsafe-inline'",
-        "https://cdn.jsdelivr.net",
-        "https://unpkg.com",
-    ],
+    "script-src": script_src_origins,
     "style-src": [
         "'self'",
         "'unsafe-inline'",
@@ -100,11 +139,7 @@ csp = {
     ],
     "img-src": img_src_origins,
     "font-src": ["'self'", "https://fonts.gstatic.com", "https://cdn.jsdelivr.net"],
-    "connect-src": [
-        "'self'",
-        "https://unpkg.com",
-        "https://router.project-osrm.org",
-    ],
+    "connect-src": connect_src_origins,
     "worker-src": ["'self'", "blob:"],
     "child-src": ["'self'", "blob:"],
 }
@@ -127,11 +162,18 @@ BAD_BOTS = (
     "semrushbot", "ahrefsbot", "mj12bot", "dotbot",
     "petalbot", "rogerbot", "blexbot", "megaindex",
     "yandex", "barkrowler", "serpstatbot", "backlinksextendedbot",
+    "serankingbacklinksbot",
 )
 
 BOT_KEYWORDS = (
     "bot", "spider", "crawl", "google", "bing", "yandex", "slurp", "ahrefs", "petalbot", "duckduckgo",
+    "headless", "puppeteer", "playwright", "selenium",
 )
+
+
+def _is_bot_request() -> bool:
+    ua = request.headers.get("User-Agent", "").lower()
+    return any(k in ua for k in BOT_KEYWORDS)
 
 SPECIAL_CHAR_MAP = str.maketrans({
     "İ": "i", "I": "i", "ı": "i",
@@ -1549,6 +1591,9 @@ def _render_page(
         "t": translate,
         "t_dict": dict_lang,
         "url_for_page": get_url,
+        "umami_website_id": "" if _is_bot_request() else UMAMI_WEBSITE_ID,
+        "umami_script_url": UMAMI_SCRIPT_URL,
+        "umami_domains": UMAMI_DOMAINS,
     }
     if template_name == "landing.html":
         context["landing_bg_city"] = random.choice(LANDING_BG_CITIES)
@@ -1695,6 +1740,177 @@ def download_unified_gtfs():
     except Exception as e:
         app.logger.error(f"Erreur téléchargement GTFS: {e}")
         abort(404)
+
+
+def _clean_track_text(value: str | None, max_len: int = 80) -> str:
+    if not value:
+        return ""
+    cleaned = re.sub(r"[\r\n\t]+", " ", str(value)).strip()
+    return cleaned[:max_len]
+
+
+def _build_awin_clickref(ctx: str, origin: str, dest: str, lang: str) -> str:
+    parts = [ctx or "direct"]
+    if origin:
+        parts.append(simple_slugify(origin)[:16])
+    if dest:
+        parts.append(simple_slugify(dest)[:16])
+    if lang:
+        parts.append(lang[:5])
+    raw = "_".join(p for p in parts if p)
+    return re.sub(r"[^a-zA-Z0-9_-]", "", raw)[:50]
+
+
+def _resolve_operator_outbound_url(
+    operator_id: str, lang: str, origin: str, dest: str, ctx: str
+) -> tuple[str | None, str]:
+    """Résout l'URL de redirection opérateur (directe par défaut, ou affiliée Awin si configurée)."""
+    cfg = OPERATORS.get(operator_id)
+    if not cfg:
+        return None, "none"
+    booking_urls = cfg.get("booking_urls") or {}
+    target_url = booking_urls.get(lang) or booking_urls.get("default")
+    if not target_url:
+        return None, "none"
+
+    publisher_id = os.environ.get("AWIN_PUBLISHER_ID", AWIN_PUBLISHER_ID).strip()
+    if publisher_id:
+        op_prefix = re.sub(r"[^A-Z0-9]", "_", operator_id.upper())
+        lang_upper = re.sub(r"[^A-Z0-9]", "_", lang.upper())
+        awin_mid = (
+            os.environ.get(f"{op_prefix}_AWIN_MID_{lang_upper}", "").strip()
+            or os.environ.get(f"{op_prefix}_AWIN_MID_DEFAULT", "").strip()
+        )
+        if awin_mid:
+            clickref = _build_awin_clickref(ctx, origin, dest, lang)
+            params = {
+                "awinmid": awin_mid,
+                "awinaffid": publisher_id,
+                "ued": target_url,
+            }
+            if clickref:
+                params["clickref"] = clickref
+            return f"https://www.awin1.com/cread.php?{urlencode(params)}", "affiliate"
+
+    return target_url, "direct"
+
+
+def _send_umami_server_event(
+    event_name: str,
+    url_path: str,
+    title: str,
+    data: dict,
+    user_agent: str,
+    language: str,
+    referrer: str,
+    request_host: str,
+) -> None:
+    """Envoie un événement côté serveur à Umami Cloud (non bloquant, résistant aux adblockers)."""
+    website_id = os.environ.get("UMAMI_WEBSITE_ID", UMAMI_WEBSITE_ID).strip()
+    if not website_id:
+        return
+
+    host_clean = (request_host or "").split(":")[0].lower()
+    is_local = host_clean in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+    if is_local and not UMAMI_ALLOW_LOCAL:
+        return
+
+    canonical_host = urlparse(BASE_URL).hostname or "www.liniabus.eu"
+    hostname = host_clean if host_clean.endswith("liniabus.eu") else canonical_host
+    collect_url = os.environ.get("UMAMI_COLLECT_URL", UMAMI_COLLECT_URL).strip() or "https://gateway.umami.is/api/send"
+
+    payload = {
+        "type": "event",
+        "payload": {
+            "website": website_id,
+            "hostname": hostname,
+            "language": (language or "fr")[:16],
+            "referrer": (referrer or "")[:250],
+            "screen": "",
+            "title": title[:100],
+            "url": url_path[:200],
+            "name": event_name[:50],
+            "data": {k: v for k, v in data.items() if v not in (None, "")},
+        },
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": user_agent or "Mozilla/5.0 (compatible; LiniabusServer/1.0)",
+    }
+
+    def _post():
+        candidates = [collect_url]
+        for fallback in ("https://api-gateway.umami.dev/api/send", "https://cloud.umami.is/api/send"):
+            if fallback not in candidates:
+                candidates.append(fallback)
+        last_err = None
+        for endpoint in candidates:
+            try:
+                resp_umami = requests.post(endpoint, json=payload, headers=headers, timeout=2.5)
+                if 200 <= resp_umami.status_code < 300:
+                    return
+                last_err = f"HTTP {resp_umami.status_code} on {endpoint}"
+            except Exception as exc:
+                last_err = f"{exc} on {endpoint}"
+        if last_err:
+            app.logger.warning(f"Umami server event failed: {last_err}")
+
+    threading.Thread(target=_post, daemon=True).start()
+
+
+@app.route("/go/<operator_id>", methods=["GET"])
+def outbound_operator_redirect(operator_id: str):
+    """Redirection sortante traçable vers l'opérateur (prête pour Awin, comptage serveur Umami)."""
+    op_key = (operator_id or "").strip().lower()
+    if op_key not in OPERATORS:
+        abort(404)
+
+    lang = normalize_lang(request.args.get("lang"))
+    origin = _clean_track_text(request.args.get("from"), max_len=80)
+    dest = _clean_track_text(request.args.get("to"), max_len=80)
+    ctx_raw = (request.args.get("ctx") or "direct").strip().lower()
+    ctx = ctx_raw if ctx_raw in {"direct", "line", "meeting", "other"} else "direct"
+
+    target_url, mode = _resolve_operator_outbound_url(op_key, lang, origin, dest, ctx)
+    if not target_url:
+        abort(404)
+
+    user_agent = _sanitize_log(request.headers.get("User-Agent", ""))
+    is_bot = any(k in user_agent.lower() for k in BOT_KEYWORDS)
+    referer = _sanitize_log(request.referrer or "")
+
+    app.logger.info(
+        f"[OUTBOUND] op={op_key} mode={mode} ctx={ctx} lang={lang} "
+        f"from='{origin}' to='{dest}' bot={is_bot}"
+    )
+
+    if not is_bot:
+        op_name = OPERATORS[op_key].get("name", op_key)
+        accept_lang = (request.headers.get("Accept-Language") or "").split(",")[0].strip() or lang
+        _send_umami_server_event(
+            event_name="outbound_click",
+            url_path=f"/go/{op_key}",
+            title=f"Outbound {op_name}",
+            data={
+                "operator": op_key,
+                "from": origin,
+                "to": dest,
+                "route": f"{origin} -> {dest}" if (origin and dest) else "",
+                "lang": lang,
+                "ctx": ctx,
+                "mode": mode,
+            },
+            user_agent=user_agent,
+            language=accept_lang,
+            referrer=referer,
+            request_host=request.host,
+        )
+
+    resp = redirect(target_url, code=302)
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return resp
 
 
 @app.route("/<path:path>", strict_slashes=False)

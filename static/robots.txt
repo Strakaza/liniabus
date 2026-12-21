@@ -1,18 +1,32 @@
 User-agent: *
 Disallow: /api/
 Disallow: /download/
+Disallow: /go/
 
 User-agent: Yandex
 Disallow: /
 
+User-agent: SERankingBacklinksBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /bus/
+Disallow: /*/bus/
+Disallow: /api/
+Disallow: /download/
+Disallow: /go/
+Crawl-delay: 10
+
 User-agent: Baiduspider
 Disallow: /api/
 Disallow: /download/
+Disallow: /go/
 Crawl-delay: 2
 
 User-agent: bingbot
 Disallow: /api/
 Disallow: /download/
+Disallow: /go/
 Crawl-delay: 1
 
 Sitemap: https://www.liniabus.eu/sitemap.xml

@@ -37,22 +37,79 @@
         return FALLBACK_OPERATOR;
     }
 
-    function getOperatorBookingUrl(opId, _context = {}) {
+    const pendingTrackEvents = [];
+    let trackFlushTimer = null;
+    let trackFlushAttempts = 0;
+
+    function flushPendingTrackEvents() {
+        if (!pendingTrackEvents.length) return;
+        if (global.umami && typeof global.umami.track === 'function') {
+            while (pendingTrackEvents.length) {
+                const item = pendingTrackEvents.shift();
+                try {
+                    global.umami.track(item.name, item.data);
+                } catch (_e) {}
+            }
+            if (trackFlushTimer) {
+                clearInterval(trackFlushTimer);
+                trackFlushTimer = null;
+            }
+            return;
+        }
+        trackFlushAttempts += 1;
+        if (trackFlushAttempts >= 12 && trackFlushTimer) {
+            clearInterval(trackFlushTimer);
+            trackFlushTimer = null;
+            pendingTrackEvents.length = 0;
+        }
+    }
+
+    function trackEvent(eventName, eventData = {}) {
+        try {
+            if (!eventName || typeof eventName !== 'string') return;
+            if (typeof navigator !== 'undefined' && navigator.webdriver) return;
+            const clean = {};
+            Object.entries(eventData || {}).forEach(([k, v]) => {
+                if (v !== undefined && v !== null && v !== '') {
+                    clean[k] = typeof v === 'string' ? v.slice(0, 100) : v;
+                }
+            });
+            if (global.umami && typeof global.umami.track === 'function') {
+                global.umami.track(eventName, clean);
+                return;
+            }
+            if (pendingTrackEvents.length < 15) {
+                pendingTrackEvents.push({ name: eventName, data: clean });
+            }
+            if (!trackFlushTimer) {
+                trackFlushAttempts = 0;
+                trackFlushTimer = setInterval(flushPendingTrackEvents, 300);
+            }
+        } catch (_e) {}
+    }
+
+    function getOperatorBookingUrl(opId, context = {}) {
         const op = getOperatorInfo(opId);
-        if (!op || !op.booking_url) return null;
-        return op.booking_url;
+        if (!op || !op.booking_url || !op.id || op.id === 'other') return null;
+        const params = new URLSearchParams();
+        const lang = (global.CURRENT_LANG || 'fr').toString().trim();
+        if (lang) params.set('lang', lang);
+        if (context && context.from) params.set('from', String(context.from).slice(0, 80));
+        if (context && context.to) params.set('to', String(context.to).slice(0, 80));
+        if (context && context.ctx) params.set('ctx', String(context.ctx).slice(0, 20));
+        const qs = params.toString();
+        return `/go/${encodeURIComponent(op.id)}${qs ? `?${qs}` : ''}`;
     }
 
     function buildBookingLinkHTML(opId, label, variant = 'button', context = {}) {
         const url = getOperatorBookingUrl(opId, context);
         if (!url) return '';
-        const op = getOperatorInfo(opId);
         const safeUrl = escapeHTML(url);
         const safeLabel = escapeHTML(label);
         if (variant === 'inline') {
-            return `<a class="linia-ext-price-link" href="${safeUrl}" target="_blank" rel="noopener noreferrer nofollow"><span>${safeLabel}</span><span aria-hidden="true">↗</span></a>`;
+            return `<a class="linia-ext-price-link" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow"><span>${safeLabel}</span><span aria-hidden="true">↗</span></a>`;
         }
-        return `<a class="linia-ext-price-btn" href="${safeUrl}" target="_blank" rel="noopener noreferrer nofollow"><span class="linia-ext-price-main"><span>${safeLabel}</span></span><span class="linia-ext-price-arrow" aria-hidden="true">↗</span></a>`;
+        return `<a class="linia-ext-price-btn" href="${safeUrl}" target="_blank" rel="noopener sponsored nofollow"><span class="linia-ext-price-main"><span>${safeLabel}</span></span><span class="linia-ext-price-arrow" aria-hidden="true">↗</span></a>`;
     }
 
     function showToast(toastContainer, message, type = 'info', duration = 3500) {
@@ -567,6 +624,7 @@
         getOperatorInfo,
         getOperatorBookingUrl,
         buildBookingLinkHTML,
+        trackEvent,
         showToast,
         formatDuration,
         formatTimeOfDay,

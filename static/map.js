@@ -5,6 +5,7 @@ document.addEventListener('DOMContentLoaded', function () {
         isValidCoord,
         getOperatorInfo,
         buildBookingLinkHTML,
+        trackEvent = () => {},
         showToast: _showToast,
         formatDuration,
         formatDateShort,
@@ -168,6 +169,8 @@ document.addEventListener('DOMContentLoaded', function () {
     // État détail & UI
     let isDetailOpen = false;
     let currentDetailContext = null; // { type: 'direct', originId, destId } | { type: 'line', tripId } | { type: 'meeting', meetingId }
+    let lastTrackedOriginsKey = '';
+    let lastTrackedMeetingKey = '';
     let isPanelCollapsed = false;
     let mobileSheetSnap = 'half'; // 'collapsed' | 'half' | 'expanded'
     let markerByStopId = new Map();
@@ -1884,7 +1887,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // --- CHARGEMENT DES DONNÉES ---
 
     async function loadDirectForOrigins(stopIds, options = {}) {
-        const { shouldFit = true, userTriggered = false, autoOpenDestId = null, autoOpenTripId = null, notFoundRouteNames = null } = options;
+        const { shouldFit = true, userTriggered = false, trackSearch = false, searchSource = 'search', autoOpenDestId = null, autoOpenTripId = null, notFoundRouteNames = null } = options;
         const cleanIds = stopIds.filter(Boolean).slice(0, MAX_ORIGINS);
         if (!cleanIds.length) return;
         if (fetchController) fetchController.abort();
@@ -1955,6 +1958,20 @@ document.addEventListener('DOMContentLoaded', function () {
             refreshView(shouldFit);
 
             if (userTriggered) syncUrlState(true);
+
+            // Analytics RGPD (Umami) : suit uniquement les recherches actives (carte ou accueil), pas les chargements passifs SEO déjà comptés en page vue
+            const originsKey = isoOrigins.map(o => o.stop_id).join(',');
+            if ((userTriggered || trackSearch) && originsKey && originsKey !== lastTrackedOriginsKey && isoOrigins[0]) {
+                lastTrackedOriginsKey = originsKey;
+                trackEvent('city_search', {
+                    city: isoOrigins[0].stop_name,
+                    stop_id: isoOrigins[0].stop_id,
+                    origins_count: isoOrigins.length,
+                    destinations_count: isoDestinations.length,
+                    lang: window.CURRENT_LANG || 'fr',
+                    source: trackSearch ? searchSource : 'search'
+                });
+            }
 
             // Ouverture automatique demandée (page SEO /bus/A-vers-B ou URL partagée)
             if (autoOpenDestId) {
@@ -2035,6 +2052,17 @@ document.addEventListener('DOMContentLoaded', function () {
             refreshView(shouldFit);
 
             if (userTriggered) syncUrlState(true);
+
+            const meetingKey = `${data.origin_a.stop_id}|${data.origin_b.stop_id}`;
+            if (userTriggered && meetingKey !== lastTrackedMeetingKey) {
+                lastTrackedMeetingKey = meetingKey;
+                trackEvent('meeting_search', {
+                    city_a: data.origin_a.stop_name,
+                    city_b: data.origin_b.stop_name,
+                    results_count: Array.isArray(data.meetings) ? data.meetings.length : 0,
+                    lang: window.CURRENT_LANG || 'fr'
+                });
+            }
 
             if (autoOpenMeetingId && Array.isArray(data.meetings)) {
                 const found = data.meetings.find(m => m.stop_id === autoOpenMeetingId);
@@ -2820,8 +2848,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 trip.operator,
                 i18n.t('view_on_operator', { operator: op.name }),
                 'button',
-                { from: srcOrigin.stop_name, to: dest.stop_name }
+                { from: srcOrigin.stop_name, to: dest.stop_name, ctx: 'direct' }
             );
+            if (userTriggered) {
+                trackEvent('route_detail_view', {
+                    from: srcOrigin.stop_name,
+                    to: dest.stop_name,
+                    operator: trip.operator || 'other',
+                    ctx: 'direct',
+                    lang: window.CURRENT_LANG || 'fr'
+                });
+            }
             const roundtripBadge = dest.has_return
                 ? `<div class="features-detail-meta-row"><span class="features-meta-pill">${escapeHTML(i18n.t('features_roundtrip_btn'))}</span></div>`
                 : '';
@@ -2921,8 +2958,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 trip.operator,
                 i18n.t('view_on_operator', { operator: op.name }),
                 'button',
-                { from: primary.stop_name, to: terminusName }
+                { from: primary.stop_name, to: terminusName, ctx: 'line' }
             );
+            if (userTriggered) {
+                trackEvent('route_detail_view', {
+                    from: primary.stop_name,
+                    to: terminusName,
+                    operator: trip.operator || 'other',
+                    ctx: 'line',
+                    lang: window.CURRENT_LANG || 'fr'
+                });
+            }
 
             detailBody.innerHTML = `
                 ${daysHtml}
@@ -3036,14 +3082,23 @@ document.addEventListener('DOMContentLoaded', function () {
                 opAId,
                 i18n.t('view_on_operator', { operator: opA.name }),
                 'inline',
-                { from: meetingData.origin_a.stop_name, to: m.stop_name }
+                { from: meetingData.origin_a.stop_name, to: m.stop_name, ctx: 'meeting' }
             );
             const bookingBHtml = buildBookingLinkHTML(
                 opBId,
                 i18n.t('view_on_operator', { operator: opB.name }),
                 'inline',
-                { from: meetingData.origin_b.stop_name, to: m.stop_name }
+                { from: meetingData.origin_b.stop_name, to: m.stop_name, ctx: 'meeting' }
             );
+            if (userTriggered) {
+                trackEvent('route_detail_view', {
+                    from_a: meetingData.origin_a.stop_name,
+                    from_b: meetingData.origin_b.stop_name,
+                    to: m.stop_name,
+                    ctx: 'meeting',
+                    lang: window.CURRENT_LANG || 'fr'
+                });
+            }
 
             const freqA = formatFrequencySummary({
                 avg_daily_departures: m.avg_daily_a,
@@ -3231,9 +3286,18 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
             }
         }
+        let fromLanding = false;
+        try {
+            if (sessionStorage.getItem('linia_search_source') === 'home') {
+                fromLanding = true;
+                sessionStorage.removeItem('linia_search_source');
+            }
+        } catch (_e) {}
         loadDirectForOrigins([qStop], {
             shouldFit: true,
             userTriggered: false,
+            trackSearch: fromLanding,
+            searchSource: 'home',
             autoOpenDestId: qDest || null,
             autoOpenTripId: qTrip || null
         });

@@ -254,6 +254,9 @@
                 if (window.LiniaUtils) {
                     window.LiniaUtils.saveRecentSearch(stopId, stopName);
                 }
+                try {
+                    sessionStorage.setItem('linia_search_source', 'home');
+                } catch (_e) {}
                 window.location.href = `${mapPageUrl}?stop_id=${encodeURIComponent(stopId)}`;
             }
 
