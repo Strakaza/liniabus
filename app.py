@@ -400,6 +400,7 @@ def _load_stop_index() -> dict:
             "built_at": None,
             "has_prev_snapshot": False,
             "active_operator_ids": [],
+            "edge_shapes": {},
         }
 
     if _STOP_INDEX_CACHE is not None and _STOP_INDEX_MTIME == mtime:
@@ -458,6 +459,12 @@ def _load_stop_index() -> dict:
             if "metadata" in tables:
                 for mrow in conn.execute("SELECT key, value FROM metadata").fetchall():
                     meta_map[mrow[0]] = mrow[1]
+
+            edge_shapes: dict[tuple[str, str], str] = {}
+            if "edge_shapes" in tables:
+                for erow in conn.execute("SELECT stop_a, stop_b, polyline FROM edge_shapes").fetchall():
+                    if erow[0] and erow[1] and erow[2]:
+                        edge_shapes[(erow[0], erow[1])] = erow[2]
 
             active_operator_ids: list[str] = []
             if has_operator_col:
@@ -519,6 +526,7 @@ def _load_stop_index() -> dict:
             "built_at": meta_map.get("built_at"),
             "has_prev_snapshot": meta_map.get("has_prev_snapshot") == "1",
             "active_operator_ids": active_operator_ids,
+            "edge_shapes": edge_shapes,
         }
         _STOP_INDEX_CACHE = index
         _STOP_INDEX_MTIME = mtime
@@ -1068,6 +1076,155 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
+def _decode_edge_polyline(encoded: str, prec: int = 10000) -> list[list[float]]:
+    """Décode une polyline Google Encoded Polyline (edge_shapes) vers [[lat, lon], ...]."""
+    pts: list[list[float]] = []
+    idx = 0
+    lat = 0
+    lon = 0
+    n = len(encoded)
+    while idx < n:
+        shift = 0
+        res = 0
+        while idx < n:
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            res |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lat += ~(res >> 1) if (res & 1) else (res >> 1)
+
+        shift = 0
+        res = 0
+        while idx < n:
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            res |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lon += ~(res >> 1) if (res & 1) else (res >> 1)
+
+        pts.append([round(lat / prec, 5), round(lon / prec, 5)])
+    return pts
+
+
+def _approx_km(p: list[float], q: list[float]) -> float:
+    cos_lat = math.cos(math.radians((p[0] + q[0]) * 0.5))
+    return math.hypot((p[0] - q[0]) * 111.32, (p[1] - q[1]) * 111.32 * cos_lat)
+
+
+def _closest_on_shape(pts: list[list[float]], target: list[float]) -> tuple[int, float, list[float], float]:
+    tx, ty = target[0], target[1]
+    cos_lat = math.cos(math.radians(tx))
+    best_d2 = 1e18
+    best_i = 0
+    best_t = 0.0
+    best_p = pts[0]
+    for i in range(len(pts) - 1):
+        ax, ay = pts[i][0], pts[i][1]
+        bx, by = pts[i + 1][0], pts[i + 1][1]
+        dx = bx - ax
+        dy = by - ay
+        l2 = dx * dx + dy * dy
+        if l2 > 1e-12:
+            t = ((tx - ax) * dx + (ty - ay) * dy) / l2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        else:
+            t = 0.0
+        px = ax + t * dx
+        py = ay + t * dy
+        d2 = (tx - px) ** 2 + ((ty - py) * cos_lat) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_i = i
+            best_t = t
+            best_p = [round(px, 5), round(py, 5)]
+    return best_i, best_t, best_p, math.sqrt(best_d2) * 111.32
+
+
+def _repair_trip_shape_points(
+    raw_shape_points: list[list[float]],
+    ordered_stops: list[dict],
+    edge_shapes: dict[tuple[str, str], str],
+) -> list[list[float]]:
+    """
+    Garantit qu'un tracé de ligne (/api/trip_details) suit la route de bout en bout sans saut droit :
+    conserve la shape GTFS haute résolution sur chaque tronçon sain et remplace tout tronçon manquant
+    ou comportant un saut en ligne droite par la géométrie routière pré-calculée (edge_shapes).
+    """
+    valid_stops = [
+        s for s in ordered_stops
+        if s.get("stop_lat") is not None and s.get("stop_lon") is not None
+    ]
+    if len(valid_stops) < 2:
+        return raw_shape_points
+
+    has_raw = len(raw_shape_points) >= 3
+    repaired: list[list[float]] = []
+
+    for sa, sb in zip(valid_stops, valid_stops[1:]):
+        a_id, b_id = sa["stop_id"], sb["stop_id"]
+        pa = [float(sa["stop_lat"]), float(sa["stop_lon"])]
+        pb = [float(sb["stop_lat"]), float(sb["stop_lon"])]
+        if a_id == b_id:
+            continue
+        dkm = _approx_km(pa, pb)
+        chosen: list[list[float]] | None = None
+
+        if has_raw:
+            ia, ta, proj_a, da = _closest_on_shape(raw_shape_points, pa)
+            ib, tb, proj_b, db = _closest_on_shape(raw_shape_points, pb)
+            if da <= 22.0 and db <= 22.0 and abs((ia + ta) - (ib + tb)) > 1e-4:
+                if (ia + ta) < (ib + tb):
+                    inner = [proj_a] + raw_shape_points[ia + 1 : ib + 1] + [proj_b]
+                else:
+                    inner = [proj_b] + raw_shape_points[ib + 1 : ia + 1] + [proj_a]
+                    inner.reverse()
+                trim_km = 0.8 if dkm < 25.0 else 3.0
+                while len(inner) > 2 and _approx_km(inner[0], pa) < trim_km:
+                    inner.pop(0)
+                while len(inner) > 2 and _approx_km(inner[-1], pb) < trim_km:
+                    inner.pop()
+                cand = [pa] + inner + [pb]
+                if len(cand) >= 3:
+                    slen = sum(_approx_km(cand[i], cand[i + 1]) for i in range(len(cand) - 1))
+                    max_step = max(_approx_km(cand[i], cand[i + 1]) for i in range(len(cand) - 1))
+                    bad_detour = dkm > 15.0 and slen > max(dkm * 2.2, dkm + 50.0)
+                    bad_jump = (
+                        max_step > 25.0
+                        or (dkm >= 4.0 and max_step > dkm * 0.78)
+                    )
+                    if not bad_detour and not bad_jump:
+                        chosen = cand
+
+        if chosen is None and edge_shapes:
+            ekey = (a_id, b_id) if a_id < b_id else (b_id, a_id)
+            poly = edge_shapes.get(ekey)
+            if poly:
+                pts = _decode_edge_polyline(poly)
+                if len(pts) >= 2:
+                    if a_id > b_id:
+                        pts.reverse()
+                    pts[0] = pa
+                    pts[-1] = pb
+                    chosen = pts
+
+        if chosen is None:
+            chosen = [pa, pb]
+
+        if not repaired:
+            repaired.extend(chosen)
+        else:
+            repaired.extend(chosen[1:])
+
+    return repaired if len(repaired) >= 2 else raw_shape_points
+
+
 def get_trip_details_and_shape(trip_id_input: str) -> dict:
     try:
         idx = _load_stop_index()
@@ -1144,6 +1301,10 @@ def get_trip_details_and_shape(trip_id_input: str) -> dict:
                 for row in conn.execute(shape_query, (str(shape_id),)):
                     if row["shape_pt_lat"] is not None and row["shape_pt_lon"] is not None:
                         trip_shape_points.append([float(row["shape_pt_lat"]), float(row["shape_pt_lon"])])
+
+            trip_shape_points = _repair_trip_shape_points(
+                trip_shape_points, ordered_stops, idx.get("edge_shapes") or {}
+            )
 
             combined_days_mask = int(trip_row["days_mask"]) if trip_row["days_mask"] is not None else 127
             valid_from = trip_row["valid_from"]
@@ -1929,7 +2090,13 @@ def api_get_connected_stops(stop_id: str):
         return jsonify({"error": "Erreur interne."}), 500
 
 
-def _build_network_edges_from_trips(conn: sqlite3.Connection, stops_by_id: dict, origins_by_id: dict, dest_entries: dict) -> list[list]:
+def _build_network_edges_from_trips(
+    conn: sqlite3.Connection,
+    stops_by_id: dict,
+    origins_by_id: dict,
+    dest_entries: dict,
+    edge_shapes: dict[tuple[str, str], str] | None = None,
+) -> list[list]:
     """Reconstruit les arêtes dédupliquées du réseau de bus direct uniquement sur les tracés orientés filtrés."""
     trip_ids = sorted({e["sample_trip_id"] for e in dest_entries.values() if e.get("sample_trip_id")})
     if not trip_ids:
@@ -2007,10 +2174,14 @@ def _build_network_edges_from_trips(conn: sqlite3.Connection, stops_by_id: dict,
             prev_id = cur_id
             prev_meta = cur_meta
 
-    edges = [
-        [e[0], e[1], e[2], e[3], e[4] if e[4] < 999999 else None]
-        for e in edge_map.values()
-    ]
+    edges = []
+    for ekey, e in edge_map.items():
+        dur_val = e[4] if e[4] < 999999 else None
+        poly = edge_shapes.get(ekey) if edge_shapes else None
+        if poly:
+            edges.append([e[0], e[1], e[2], e[3], dur_val, poly])
+        else:
+            edges.append([e[0], e[1], e[2], e[3], dur_val])
     edges.sort(key=lambda e: -(e[4] if e[4] is not None else 999999))
     return edges
 
@@ -2198,7 +2369,9 @@ def _compute_isochrone_for_stops(
                         entry["first_departure_min"] = row["first_departure_min"]
                         entry["last_departure_min"] = row["last_departure_min"]
 
-        edges = _build_network_edges_from_trips(conn, stops_by_id, origins_by_id, dest_map)
+        edges = _build_network_edges_from_trips(
+            conn, stops_by_id, origins_by_id, dest_map, edge_shapes=idx.get("edge_shapes")
+        )
 
     destinations = []
     for entry in dest_map.values():
@@ -2369,6 +2542,27 @@ def api_features_meeting_point():
             })
 
         meetings.sort(key=lambda m: (m["max_duration"] if m["max_duration"] is not None else 999999, m["total_duration"] if m["total_duration"] is not None else 999999, m["stop_name"]))
+
+        # Arêtes routières dédupliquées pour tous les points de rencontre communs
+        idx = _load_stop_index()
+        stops_by_id = idx["stops_by_id"]
+        edge_shapes = idx.get("edge_shapes")
+        dest_entries_a = {
+            m["stop_id"]: {"duration_min": m["duration_a"], "sample_trip_id": m["sample_trip_a"]}
+            for m in meetings if m.get("sample_trip_a")
+        }
+        dest_entries_b = {
+            m["stop_id"]: {"duration_min": m["duration_b"], "sample_trip_id": m["sample_trip_b"]}
+            for m in meetings if m.get("sample_trip_b")
+        }
+        with closing(get_db()) as conn:
+            edges_a = _build_network_edges_from_trips(
+                conn, stops_by_id, {stop_a: iso_a["origin"]}, dest_entries_a, edge_shapes=edge_shapes
+            ) if dest_entries_a else []
+            edges_b = _build_network_edges_from_trips(
+                conn, stops_by_id, {stop_b: iso_b["origin"]}, dest_entries_b, edge_shapes=edge_shapes
+            ) if dest_entries_b else []
+
         return jsonify({
             "origin_a": iso_a["origin"],
             "origin_b": iso_b["origin"],
@@ -2380,6 +2574,8 @@ def api_features_meeting_point():
                 "sample_trip_id": direct_ab["sample_trip_id"],
             } if direct_ab else None,
             "meetings": meetings,
+            "edges_a": edges_a,
+            "edges_b": edges_b,
         })
     except Exception as e:
         app.logger.error(f"Erreur API features/meeting_point : {e}")

@@ -14,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
@@ -31,12 +32,16 @@ OUTPUT_DIR = "output_gtfs"
 UNIFIED_DIR = os.path.join(OUTPUT_DIR, "unified")
 SNAPSHOTS_DIR = os.path.join(OUTPUT_DIR, "snapshots")
 STATIC_DOWNLOADS_DIR = os.path.join("static", "downloads")
+ROAD_EDGES_CACHE_PATH = "road_edges_cache.json.gz"
 
 # Types GTFS 100 % bus / autocar (3 = Bus standard, 200-209 = Coach Service, 700-799 = Bus Service étendu)
 BUS_ROUTE_TYPES = {"3"} | {str(t) for t in range(200, 210)} | {str(t) for t in range(700, 800)}
 
-# Tolérance Douglas-Peucker en degrés (~0.0025° ≈ 200-280 m à latitude européenne, < 0.5 px à l'échelle du réseau)
+# Tolérance Douglas-Peucker en degrés (~0.0025° ≈ 200-280 m détail ; ~0.006° réseau long ; ~0.002° réseau court < 35 km)
 SHAPE_SIMPLIFY_EPSILON = 0.0025
+EDGE_SHAPE_EPSILON = 0.006
+EDGE_SHAPE_EPSILON_SHORT = 0.002
+EDGE_POLYLINE_PREC = 10000
 CITY_CLUSTER_MAX_KM = 50.0
 NEAR_TERM_DAYS = 35  # Fenêtre glissante proche pour days_mask (évite de confondre lignes estivales et lignes actives)
 
@@ -679,6 +684,391 @@ def simplify_polyline_dp(points: list[tuple[float, float]], epsilon: float) -> l
     return [points[i] for i in range(n) if keep[i]]
 
 
+def encode_polyline(points: list[tuple[float, float]], prec: int = EDGE_POLYLINE_PREC) -> str:
+    """Encode une liste de coordonnées (lat, lon) au format compact Google Encoded Polyline."""
+    out: list[str] = []
+    prev_lat = 0
+    prev_lon = 0
+    for lat, lon in points:
+        ilat = int(round(lat * prec))
+        ilon = int(round(lon * prec))
+        for diff in (ilat - prev_lat, ilon - prev_lon):
+            v = ~(diff << 1) if diff < 0 else (diff << 1)
+            while v >= 0x20:
+                out.append(chr((0x20 | (v & 0x1F)) + 63))
+                v >>= 5
+            out.append(chr(v + 63))
+        prev_lat = ilat
+        prev_lon = ilon
+    return "".join(out)
+
+
+def decode_polyline(encoded: str, prec: int = EDGE_POLYLINE_PREC) -> list[tuple[float, float]]:
+    """Décode une chaîne Google Encoded Polyline vers une liste de (lat, lon)."""
+    pts: list[tuple[float, float]] = []
+    idx = 0
+    lat = 0
+    lon = 0
+    n = len(encoded)
+    while idx < n:
+        shift = 0
+        res = 0
+        while idx < n:
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            res |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lat += ~(res >> 1) if (res & 1) else (res >> 1)
+
+        shift = 0
+        res = 0
+        while idx < n:
+            b = ord(encoded[idx]) - 63
+            idx += 1
+            res |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lon += ~(res >> 1) if (res & 1) else (res >> 1)
+
+        pts.append((lat / prec, lon / prec))
+    return pts
+
+
+def _load_road_edges_cache(cache_path: str = ROAD_EDGES_CACHE_PATH) -> dict[str, str]:
+    if not os.path.exists(cache_path):
+        return {}
+    try:
+        with gzip.open(cache_path, "rt", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items() if isinstance(v, str) and v}
+    except Exception as e:
+        logger.warning(f"Impossible de lire {cache_path} ({e}) — ignoré.")
+    return {}
+
+
+def _approx_dist_km(p: tuple[float, float], q: tuple[float, float]) -> float:
+    cos_lat = math.cos(math.radians((p[0] + q[0]) * 0.5))
+    return math.hypot((p[0] - q[0]) * 111.32, (p[1] - q[1]) * 111.32 * cos_lat)
+
+
+def _polyline_len_km(pts: list[tuple[float, float]]) -> float:
+    total = 0.0
+    for i in range(len(pts) - 1):
+        total += _approx_dist_km(pts[i], pts[i + 1])
+    return total
+
+
+def _closest_point_on_polyline(
+    pts: list[tuple[float, float]], target: tuple[float, float]
+) -> tuple[int, float, tuple[float, float], float]:
+    """Projette target sur le segment le plus proche de pts -> (seg_idx, frac, proj_pt, dist_km)."""
+    tx, ty = target
+    cos_lat = math.cos(math.radians(tx))
+    best_d2 = 1e18
+    best_i = 0
+    best_t = 0.0
+    best_p = pts[0]
+
+    for i in range(len(pts) - 1):
+        ax, ay = pts[i]
+        bx, by = pts[i + 1]
+        dx = bx - ax
+        dy = by - ay
+        l2 = dx * dx + dy * dy
+        if l2 > 1e-12:
+            t = ((tx - ax) * dx + (ty - ay) * dy) / l2
+            if t < 0.0:
+                t = 0.0
+            elif t > 1.0:
+                t = 1.0
+        else:
+            t = 0.0
+        px = ax + t * dx
+        py = ay + t * dy
+        d2 = (tx - px) ** 2 + ((ty - py) * cos_lat) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best_i = i
+            best_t = t
+            best_p = (px, py)
+
+    return best_i, best_t, best_p, math.sqrt(best_d2) * 111.32
+
+
+def _extract_edge_segment_from_shape(
+    pts: list[tuple[float, float]],
+    pa: tuple[float, float],
+    pb: tuple[float, float],
+    direct_km: float,
+    max_snap_km: float = 28.0,
+    max_ratio: float = 2.1,
+) -> tuple[float, list[tuple[float, float]], float] | None:
+    """Extrait le sous-tracé routier entre pa et pb depuis une shape GTFS, avec garde-fous géométriques."""
+    ia, ta, proj_a, da = _closest_point_on_polyline(pts, pa)
+    if da > max_snap_km:
+        return None
+    ib, tb, proj_b, db = _closest_point_on_polyline(pts, pb)
+    if db > max_snap_km:
+        return None
+
+    pos_a = ia + ta
+    pos_b = ib + tb
+    if abs(pos_a - pos_b) < 1e-4:
+        return None
+
+    if pos_a < pos_b:
+        inner = [proj_a] + pts[ia + 1 : ib + 1] + [proj_b]
+    else:
+        inner = [proj_b] + pts[ib + 1 : ia + 1] + [proj_a]
+        inner.reverse()
+
+    # Supprime les micro-crochets près des centroïdes d'arrêt pour un raccordement net sur les pastilles
+    trim_km = 1.0 if direct_km < 25.0 else 3.5
+    while len(inner) > 2 and _approx_dist_km(inner[0], pa) < trim_km:
+        inner.pop(0)
+    while len(inner) > 2 and _approx_dist_km(inner[-1], pb) < trim_km:
+        inner.pop()
+
+    seg = [pa] + inner + [pb]
+    if len(seg) <= 2:
+        return None
+
+    slen = _polyline_len_km(seg)
+    if direct_km > 15.0 and slen > max(direct_km * max_ratio, direct_km + 50.0):
+        return None
+
+    # Rejette tout « saut en ligne droite » (> 25 km en un seul segment, même sur un long axe comme Paris->Mannheim)
+    max_step_km = max(_approx_dist_km(seg[i], seg[i + 1]) for i in range(len(seg) - 1))
+    if max_step_km > 25.0:
+        return None
+    if direct_km >= 4.0 and max_step_km > direct_km * 0.78:
+        return None
+
+    score = da + db + abs(slen - direct_km * 1.18) * 0.06
+    return score, seg, slen
+
+
+def build_edge_shapes(
+    final_stops: list[dict],
+    final_trips: list[dict],
+    final_stop_times: list[tuple[str, str, str, str, int]],
+    final_shapes: list[tuple[str, float, float, int]],
+) -> list[tuple[str, str, str]]:
+    """Pré-calcule 1 tracé routier simplifié et encodé par tronçon unique (stop_a < stop_b)."""
+    t0 = time.perf_counter()
+    stops_coord: dict[str, tuple[float, float]] = {
+        s["stop_id"]: (s["stop_lat"], s["stop_lon"])
+        for s in final_stops
+        if s.get("stop_lat") is not None and s.get("stop_lon") is not None
+    }
+    trip_shape_map: dict[str, str] = {
+        t["trip_id"]: t["shape_id"] for t in final_trips if t.get("shape_id")
+    }
+
+    shapes_map: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for sh_id, lat, lon, _seq in final_shapes:
+        shapes_map[sh_id].append((lat, lon))
+
+    trip_stops_raw: dict[str, list[tuple[int, str]]] = defaultdict(list)
+    for tid, sid, _arr, _dep, seq in final_stop_times:
+        trip_stops_raw[tid].append((seq, sid))
+
+    trip_stops: dict[str, list[str]] = {}
+    for tid, items in trip_stops_raw.items():
+        items.sort(key=lambda x: x[0])
+        trip_stops[tid] = [sid for _, sid in items]
+
+    # key = (stop_a, stop_b) avec stop_a < stop_b -> (score, pts_oriented_a_to_b, slen_km)
+    edge_geom: dict[tuple[str, str], tuple[float, list[tuple[float, float]], float]] = {}
+    all_edges: set[tuple[str, str]] = set()
+
+    # Passe 1 : arrêts consécutifs sur les trajets disposant d'une shape
+    for tid, sids in trip_stops.items():
+        sh = trip_shape_map.get(tid)
+        pts = shapes_map.get(sh) if sh else None
+        for a, b in zip(sids, sids[1:]):
+            if a == b or a not in stops_coord or b not in stops_coord:
+                continue
+            key = (a, b) if a < b else (b, a)
+            all_edges.add(key)
+            if not pts or len(pts) < 3:
+                continue
+            existing = edge_geom.get(key)
+            if existing is not None and existing[0] < 6.0:
+                continue
+            pa, pb = stops_coord[a], stops_coord[b]
+            res = _extract_edge_segment_from_shape(pts, pa, pb, _approx_dist_km(pa, pb))
+            if res is not None:
+                score, seg, slen = res
+                if existing is None or score < existing[0]:
+                    oriented = seg if a < b else list(reversed(seg))
+                    edge_geom[key] = (score, oriented, slen)
+
+    # Passe 2 : tout trajet passant par les deux arrêts (même non consécutifs)
+    stop_to_trips: dict[str, set[str]] = defaultdict(set)
+    for tid, sids in trip_stops.items():
+        sh = trip_shape_map.get(tid)
+        if sh and sh in shapes_map and len(shapes_map[sh]) >= 3:
+            for sid in set(sids):
+                stop_to_trips[sid].add(tid)
+
+    for a, b in all_edges:
+        if (a, b) in edge_geom:
+            continue
+        pa, pb = stops_coord[a], stops_coord[b]
+        dkm = _approx_dist_km(pa, pb)
+        if dkm < 1.0:
+            continue
+        common = stop_to_trips.get(a, set()) & stop_to_trips.get(b, set())
+        for tid in common:
+            pts = shapes_map[trip_shape_map[tid]]
+            res = _extract_edge_segment_from_shape(pts, pa, pb, dkm, max_snap_km=28.0, max_ratio=2.0)
+            if res is not None:
+                existing = edge_geom.get((a, b))
+                if existing is None or res[0] < existing[0]:
+                    edge_geom[(a, b)] = res
+                    if res[0] < 6.0:
+                        break
+
+    # Passe 3 : index spatial grille 1° sur l'ensemble des shapes GTFS pour les tronçons restants
+    remaining = [
+        (a, b)
+        for a, b in all_edges
+        if (a, b) not in edge_geom and _approx_dist_km(stops_coord[a], stops_coord[b]) >= 1.0
+    ]
+    p3_count = 0
+    if remaining:
+        cell_shapes: dict[tuple[int, int], set[int]] = defaultdict(set)
+        shape_list: list[tuple[float, float, float, float, list[tuple[float, float]]]] = []
+        for pts in shapes_map.values():
+            if len(pts) < 3:
+                continue
+            lats = [p[0] for p in pts]
+            lons = [p[1] for p in pts]
+            si = len(shape_list)
+            shape_list.append((min(lats) - 0.25, max(lats) + 0.25, min(lons) - 0.35, max(lons) + 0.35, pts))
+            seen_cells: set[tuple[int, int]] = set()
+            for i in range(len(pts) - 1):
+                la1, lo1 = pts[i]
+                la2, lo2 = pts[i + 1]
+                for gx in range(int(math.floor(min(la1, la2))), int(math.floor(max(la1, la2))) + 1):
+                    for gy in range(int(math.floor(min(lo1, lo2))), int(math.floor(max(lo1, lo2))) + 1):
+                        ck = (gx, gy)
+                        if ck not in seen_cells:
+                            seen_cells.add(ck)
+                            cell_shapes[ck].add(si)
+
+        def _shapes_near(p: tuple[float, float]) -> set[int]:
+            gx, gy = int(math.floor(p[0])), int(math.floor(p[1]))
+            out_set: set[int] = set()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    c_s = cell_shapes.get((gx + dx, gy + dy))
+                    if c_s:
+                        out_set |= c_s
+            return out_set
+
+        for a, b in remaining:
+            pa, pb = stops_coord[a], stops_coord[b]
+            dkm = _approx_dist_km(pa, pb)
+            min_la, max_la = min(pa[0], pb[0]), max(pa[0], pb[0])
+            min_lo, max_lo = min(pa[1], pb[1]), max(pa[1], pb[1])
+            cands = _shapes_near(pa) & _shapes_near(pb)
+            best = None
+            for si in cands:
+                b_min_la, b_max_la, b_min_lo, b_max_lo, pts = shape_list[si]
+                if min_la < b_min_la or max_la > b_max_la or min_lo < b_min_lo or max_lo > b_max_lo:
+                    continue
+                res = _extract_edge_segment_from_shape(pts, pa, pb, dkm, max_snap_km=20.0, max_ratio=1.85)
+                if res is not None and (best is None or res[0] < best[0]):
+                    best = res
+                    if best[0] < 5.0:
+                        break
+            if best is not None:
+                edge_geom[(a, b)] = best
+                p3_count += 1
+
+    # Passe 3b : complément depuis le cache routier statique (comble les trous/sauts droits des flux GTFS sans appel réseau)
+    road_cache = _load_road_edges_cache()
+    cache_count = 0
+    if road_cache:
+        for a, b in all_edges:
+            if (a, b) in edge_geom:
+                continue
+            cached_poly = road_cache.get(f"{a}|{b}")
+            if not cached_poly:
+                continue
+            pts = decode_polyline(cached_poly, EDGE_POLYLINE_PREC)
+            if len(pts) < 3:
+                continue
+            pa, pb = stops_coord[a], stops_coord[b]
+            if _approx_dist_km(pts[0], pa) > 25.0 or _approx_dist_km(pts[-1], pb) > 25.0:
+                continue
+            pts[0] = pa
+            pts[-1] = pb
+            edge_geom[(a, b)] = (8.0, pts, _polyline_len_km(pts))
+            cache_count += 1
+
+    # Passe 4 : assemblage 2-sauts (A -> M -> B) via un arrêt intermédiaire déjà routé sur le même axe
+    adj: dict[str, set[str]] = defaultdict(set)
+    for a, b in edge_geom:
+        adj[a].add(b)
+        adj[b].add(a)
+
+    p4_count = 0
+    for a, b in all_edges:
+        if (a, b) in edge_geom:
+            continue
+        pa, pb = stops_coord[a], stops_coord[b]
+        dkm = _approx_dist_km(pa, pb)
+        if dkm < 30.0:
+            continue
+        common_mid = adj.get(a, set()) & adj.get(b, set())
+        if not common_mid:
+            continue
+        best_stitch = None
+        max_total_len = max(dkm * 1.48, dkm + 35.0)
+        for m in common_mid:
+            k1 = (a, m) if a < m else (m, a)
+            k2 = (m, b) if m < b else (b, m)
+            g1 = edge_geom.get(k1)
+            g2 = edge_geom.get(k2)
+            if not g1 or not g2:
+                continue
+            tot_len = g1[2] + g2[2]
+            if tot_len > max_total_len:
+                continue
+            if best_stitch is None or tot_len < best_stitch[0]:
+                seg1 = g1[1] if a < m else list(reversed(g1[1]))
+                seg2 = g2[1] if m < b else list(reversed(g2[1]))
+                best_stitch = (tot_len, seg1 + seg2[1:])
+        if best_stitch is not None:
+            edge_geom[(a, b)] = (10.0, best_stitch[1], best_stitch[0])
+            p4_count += 1
+
+    rows: list[tuple[str, str, str]] = []
+    total_pts = 0
+    for (a, b), (_score, seg, _slen) in sorted(edge_geom.items()):
+        dkm = _approx_dist_km(stops_coord[a], stops_coord[b])
+        eps = EDGE_SHAPE_EPSILON_SHORT if dkm < 35.0 else EDGE_SHAPE_EPSILON
+        simp = simplify_polyline_dp(seg, eps)
+        if len(simp) >= 3:
+            total_pts += len(simp)
+            rows.append((a, b, encode_polyline(simp, EDGE_POLYLINE_PREC)))
+
+    dt = time.perf_counter() - t0
+    avg_pts = (total_pts / len(rows)) if rows else 0.0
+    logger.info(
+        f"Tracés routiers réseau (edge_shapes) : {len(rows):,}/{len(all_edges):,} tronçons "
+        f"(+{p3_count} passe 3, +{cache_count} cache routier, +{p4_count} assemblage 2-sauts, {avg_pts:.1f} pts/tronçon) en {dt:.2f}s."
+    )
+    return rows
+
+
 def is_bus_route_type(raw_type: str) -> bool:
     if not raw_type:
         return True
@@ -1008,6 +1398,7 @@ def write_sqlite(
     shapes: list[tuple[str, float, float, int]],
     direct_links: list[tuple],
     line_changes: list[tuple],
+    edge_shapes: list[tuple[str, str, str]] | None = None,
 ) -> None:
     tmp_db = db_path + ".tmp"
     if os.path.exists(tmp_db):
@@ -1113,6 +1504,12 @@ def write_sqlite(
                 valid_to TEXT,
                 detected_at TEXT NOT NULL
             );
+            CREATE TABLE edge_shapes (
+                stop_a TEXT NOT NULL,
+                stop_b TEXT NOT NULL,
+                polyline TEXT NOT NULL,
+                PRIMARY KEY (stop_a, stop_b)
+            ) WITHOUT ROWID;
             """
         )
 
@@ -1174,6 +1571,11 @@ def write_sqlite(
             conn.executemany(
                 "INSERT INTO line_changes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 line_changes,
+            )
+        if edge_shapes:
+            conn.executemany(
+                "INSERT INTO edge_shapes VALUES (?, ?, ?)",
+                edge_shapes,
             )
 
         conn.executescript(
@@ -1674,6 +2076,7 @@ def build(sources: dict[str, dict], prev_snapshot_override: str | None = None, s
     )
 
     final_shapes = load_and_simplify_shapes(loaded_sources, used_shape_ids)
+    edge_shapes_rows = build_edge_shapes(final_stops, final_trips, final_stop_times, final_shapes)
 
     metadata = {
         "feed_min_date": feed_min_date.isoformat(),
@@ -1696,6 +2099,7 @@ def build(sources: dict[str, dict], prev_snapshot_override: str | None = None, s
         final_shapes,
         direct_links_rows,
         line_changes_rows,
+        edge_shapes_rows,
     )
 
     zip_path = os.path.join(STATIC_DOWNLOADS_DIR, "gtfs_unifie.zip")

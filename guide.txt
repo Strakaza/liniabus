@@ -35,4 +35,5 @@ The goal is to maintain a lightweight, SEO-optimized, multilingual (31 languages
 - `stop_times` (trip_id, stop_id, arrival_time, departure_time, stop_sequence)
 - `direct_links` (origin_id, dest_id, operator_id, min_duration_min, departures_per_week, avg_daily_departures, first_departure_min, last_departure_min, days_mask, date_bitmap, valid_from, valid_to, is_seasonal, has_return, sample_trip_id)
 - `line_changes` (origin_id, dest_id, operator_id, change_type, details)
+- `edge_shapes` (stop_a, stop_b, polyline) — `WITHOUT ROWID`, pre-computed simplified road polylines per unique undirected network edge.
 - `shapes` (shape_id, shape_pt_lat, shape_pt_lon, shape_pt_sequence) — `WITHOUT ROWID`, simplified via Douglas-Peucker.

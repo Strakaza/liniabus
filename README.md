@@ -71,7 +71,7 @@ Serveur Flask (app.py)
 Base SQLite (output_gtfs/unified/gtfs.sqlite)
   ├── stops, routes, trips, stop_times, shapes (WITHOUT ROWID)
   ├── direct_links (agrégation orientée + bitmaps calendaires)
-  └── metadata, line_changes
+  └── metadata, line_changes, edge_shapes (tracés routiers encodés par tronçon)
        ▲
        │  Compilation périodique (Python pur en streaming)
 Pipeline ETL (build_gtfs.py)
@@ -114,7 +114,7 @@ flowchart LR
 3. **Conversion des horaires locaux** : traduction des horaires UTC vers le fuseau horaire IANA de chaque arrêt de départ (`stop_timezone`, gestion heure d'été / heure d'hiver) tout en conservant des durées de trajet exactes.
 4. **Agrégation urbaine** : regroupement des arrêts proches en entités urbaines déterministes (`CITY_<slug>`).
 5. **Pré-calcul orienté (`direct_links`) et diff (`line_changes`)** : calcul par paire orientée `(origine → destination)` de la durée minimale, des fréquences, des plages horaires, du masque des jours actifs, des bitmaps de dates, de l'existence d'un retour direct, et comparaison avec le snapshot précédent.
-6. **Simplification géométrique et export** : simplification Douglas-Peucker des `shapes`, création des index SQLite (`gtfs.sqlite`) et génération de l'archive GTFS standard (`static/downloads/gtfs_unifie.zip`).
+6. **Simplification géométrique et export** : simplification Douglas-Peucker des `shapes`, pré-calcul d'un tracé routier simplifié et encodé par tronçon unique (`edge_shapes`), création des index SQLite (`gtfs.sqlite`) et génération de l'archive GTFS standard (`static/downloads/gtfs_unifie.zip`).
 
 ---
 

@@ -20,12 +20,12 @@ document.addEventListener('DOMContentLoaded', function () {
         bindStopAutocomplete
     } = window.LiniaUtils;
 
-    // Palette cartographique 4 paliers (régions NUTS-2 + réseau de lignes directes)
+    // Palette cartographique 4 paliers (régions européennes + réseau routier de lignes directes)
     const ISO_BANDS = [
-        { id: 'b3', maxMin: 180, label: '< 3h', color: '#16a34a', fill: '#22c55e', line: '#15803d', weight: 3.0, fillOpacity: 0.28 },
-        { id: 'b6', maxMin: 360, label: '3–6h', color: '#0d9488', fill: '#14b8a6', line: '#0f766e', weight: 2.5, fillOpacity: 0.27 },
-        { id: 'b10', maxMin: 600, label: '6–10h', color: '#2563eb', fill: '#3b82f6', line: '#1d4ed8', weight: 2.1, fillOpacity: 0.24 },
-        { id: 'bmax', maxMin: Infinity, label: '> 10h', color: '#414283', fill: '#6366f1', line: '#414283', weight: 1.7, fillOpacity: 0.22 }
+        { id: 'b3', maxMin: 180, label: '< 3h', color: '#16a34a', fill: '#22c55e', line: '#15803d', weight: 3.2, fillOpacity: 0.28 },
+        { id: 'b6', maxMin: 360, label: '3–6h', color: '#0d9488', fill: '#14b8a6', line: '#0f766e', weight: 2.6, fillOpacity: 0.27 },
+        { id: 'b10', maxMin: 600, label: '6–10h', color: '#2563eb', fill: '#3b82f6', line: '#1d4ed8', weight: 2.2, fillOpacity: 0.24 },
+        { id: 'bmax', maxMin: Infinity, label: '> 10h', color: '#414283', fill: '#6366f1', line: '#414283', weight: 1.8, fillOpacity: 0.22 }
     ];
 
     const ORIGIN_COLORS = ['#1a1a1b', '#2563eb', '#0d9488', '#d97706'];
@@ -1133,6 +1133,55 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // --- COUCHE RÉSEAU ---
 
+    function decodePolyline(encoded, prec = 10000) {
+        const pts = [];
+        let index = 0;
+        let lat = 0;
+        let lon = 0;
+        const len = encoded.length;
+        while (index < len) {
+            let b;
+            let shift = 0;
+            let result = 0;
+            do {
+                b = encoded.charCodeAt(index++) - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20 && index < len);
+            lat += (result & 1) ? ~(result >> 1) : (result >> 1);
+
+            shift = 0;
+            result = 0;
+            do {
+                b = encoded.charCodeAt(index++) - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20 && index < len);
+            lon += (result & 1) ? ~(result >> 1) : (result >> 1);
+
+            pts.push([lat / prec, lon / prec]);
+        }
+        return pts;
+    }
+
+    function parseNetworkEdges(rawEdges) {
+        if (!Array.isArray(rawEdges) || !rawEdges.length) return [];
+        const out = new Array(rawEdges.length);
+        for (let i = 0; i < rawEdges.length; i++) {
+            const e = rawEdges[i];
+            let pts = null;
+            if (typeof e[5] === 'string' && e[5].length > 0) {
+                const decoded = decodePolyline(e[5], 10000);
+                if (decoded.length >= 2) pts = decoded;
+            }
+            if (!pts) {
+                pts = [[e[0], e[1]], [e[2], e[3]]];
+            }
+            out[i] = { dur: e[4], pts };
+        }
+        return out;
+    }
+
     function renderNetworkLayer(filteredItems) {
         networkLayer.clearLayers();
         if (!showNetwork) return;
@@ -1145,15 +1194,16 @@ document.addEventListener('DOMContentLoaded', function () {
 
             for (let i = 0; i < isoEdges.length; i++) {
                 const e = isoEdges[i];
-                const timeMin = e[4];
+                const timeMin = e.dur;
                 if (maxMin < Infinity && (timeMin === null || timeMin > maxMin)) continue;
                 const band = getBandForMinutes(timeMin);
-                buckets[band.id].push([[e[0], e[1]], [e[2], e[3]]]);
+                buckets[band.id].push(e.pts);
             }
 
             const orderedBands = [ISO_BANDS[3], ISO_BANDS[2], ISO_BANDS[1], ISO_BANDS[0]];
-            const casingOpacity = isDimmed ? 0.22 : 0.78;
-            const coreOpacity = isDimmed ? 0.25 : 0.9;
+            const dark = isDarkTheme();
+            const casingOpacity = isDimmed ? 0.2 : (dark ? 0.85 : 0.78);
+            const coreOpacity = isDimmed ? 0.25 : 0.92;
 
             orderedBands.forEach(band => {
                 const segs = buckets[band.id];
@@ -1162,8 +1212,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     renderer: networkRenderer,
                     pane: 'networkPane',
                     color: getMapCasingColor(),
-                    weight: band.weight + 2.2,
+                    weight: band.weight + 2.0,
                     opacity: casingOpacity,
+                    smoothFactor: 0.75,
                     lineCap: 'round',
                     lineJoin: 'round',
                     interactive: false
@@ -1179,30 +1230,57 @@ document.addEventListener('DOMContentLoaded', function () {
                     color: band.line,
                     weight: band.weight,
                     opacity: coreOpacity,
+                    smoothFactor: 0.75,
                     lineCap: 'round',
                     lineJoin: 'round',
                     interactive: false
                 }).addTo(networkLayer);
             });
         } else if (meetingData && filteredItems && filteredItems.length) {
-            const oa = meetingData.origin_a;
-            const ob = meetingData.origin_b;
-            const subset = filteredItems.slice(0, 18);
-            const segsA = [];
-            const segsB = [];
-            subset.forEach(m => {
-                if (!isValidCoord(m.stop_lat, m.stop_lon)) return;
-                if (isValidCoord(oa.stop_lat, oa.stop_lon)) segsA.push([[oa.stop_lat, oa.stop_lon], [m.stop_lat, m.stop_lon]]);
-                if (isValidCoord(ob.stop_lat, ob.stop_lon)) segsB.push([[ob.stop_lat, ob.stop_lon], [m.stop_lat, m.stop_lon]]);
-            });
+            const edgesA = parseNetworkEdges(meetingData.edges_a || []);
+            const edgesB = parseNetworkEdges(meetingData.edges_b || []);
+            const segsA = edgesA.map(e => e.pts);
+            const segsB = edgesB.map(e => e.pts);
+            const casing = getMapCasingColor();
+            const isDimmed = Boolean(localFilterText);
+            const casingOpacity = isDimmed ? 0.2 : 0.72;
+            const coreOpacity = isDimmed ? 0.25 : 0.85;
+            if (segsA.length) {
+                L.polyline(segsA, {
+                    renderer: networkRenderer,
+                    pane: 'networkPane',
+                    color: casing,
+                    weight: 4.0,
+                    opacity: casingOpacity,
+                    smoothFactor: 0.75,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    interactive: false
+                }).addTo(networkLayer);
+            }
+            if (segsB.length) {
+                L.polyline(segsB, {
+                    renderer: networkRenderer,
+                    pane: 'networkPane',
+                    color: casing,
+                    weight: 4.0,
+                    opacity: casingOpacity,
+                    smoothFactor: 0.75,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    interactive: false
+                }).addTo(networkLayer);
+            }
             if (segsA.length) {
                 L.polyline(segsA, {
                     renderer: networkRenderer,
                     pane: 'networkPane',
                     color: COLOR_CITY_A,
-                    weight: 1.6,
-                    opacity: 0.28,
-                    dashArray: '4, 5',
+                    weight: 2.1,
+                    opacity: coreOpacity,
+                    smoothFactor: 0.75,
+                    lineCap: 'round',
+                    lineJoin: 'round',
                     interactive: false
                 }).addTo(networkLayer);
             }
@@ -1211,9 +1289,11 @@ document.addEventListener('DOMContentLoaded', function () {
                     renderer: networkRenderer,
                     pane: 'networkPane',
                     color: COLOR_CITY_B,
-                    weight: 1.6,
-                    opacity: 0.28,
-                    dashArray: '4, 5',
+                    weight: 2.1,
+                    opacity: coreOpacity,
+                    smoothFactor: 0.75,
+                    lineCap: 'round',
+                    lineJoin: 'round',
                     interactive: false
                 }).addTo(networkLayer);
             }
@@ -1836,7 +1916,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
             isoOrigins = Array.isArray(data.origins) && data.origins.length ? data.origins : (data.origin ? [data.origin] : []);
             isoDestinations = data.destinations || [];
-            isoEdges = data.edges || [];
+            isoEdges = parseNetworkEdges(data.edges || []);
             isoLineChanges = chData;
             isChangesExpanded = false;
 
@@ -2113,13 +2193,26 @@ document.addEventListener('DOMContentLoaded', function () {
     function drawPreviewSegment(fromList, toStop, color) {
         previewLayer.clearLayers();
         if (!toStop || !isValidCoord(toStop.stop_lat, toStop.stop_lon)) return;
-        fromList.forEach(src => {
-            if (!src || !isValidCoord(src.stop_lat, src.stop_lon)) return;
-            L.polyline(
-                [[src.stop_lat, src.stop_lon], [toStop.stop_lat, toStop.stop_lon]],
-                { pane: 'selectedLinePane', color: src.color || color, weight: 2.5, dashArray: '5, 6', opacity: 0.85, interactive: false }
-            ).addTo(previewLayer);
-        });
+        const accent = (fromList && fromList[0] && fromList[0].color) || color || '#414283';
+        L.circleMarker([toStop.stop_lat, toStop.stop_lon], {
+            pane: 'selectedLinePane',
+            radius: 13,
+            color: accent,
+            weight: 2.5,
+            opacity: 0.85,
+            fillColor: accent,
+            fillOpacity: 0.16,
+            interactive: false
+        }).addTo(previewLayer);
+        L.circleMarker([toStop.stop_lat, toStop.stop_lon], {
+            pane: 'selectedLinePane',
+            radius: 6.5,
+            color: getMapCasingColor(),
+            weight: 2.5,
+            fillColor: accent,
+            fillOpacity: 1,
+            interactive: false
+        }).addTo(previewLayer);
     }
 
     function refreshView(shouldFit = false) {
