@@ -171,7 +171,7 @@ Le workflow `.github/workflows/update_gtfs.yml` redéploie le service Koyeb le 1
 
 ## Sources des Données
 
-- **Opérateurs GTFS** : flux ouverts configurés dans `config_data.py` (actuellement FlixBus Europe via data.gouv.fr et FlixBus Turquie).
+- **Opérateurs GTFS** : flux ouverts configurés dans `config_data.py` (FlixBus Europe via data.gouv.fr, FlixBus Turquie et PACO via data.gouv.fr).
 - **Limites régionales** : découpages NUTS-2 Eurostat complétés par geoBoundaries (Ukraine, Moldavie, Bosnie-Herzégovine, Andorre, Biélorussie).
 - **Fond cartographique** : tuiles et données OpenStreetMap.
 

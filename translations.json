@@ -172,7 +172,9 @@
         "clear_recents": "Effacer",
         "covered_network_label": "Réseau couvert",
         "last_gtfs_update": "Dernière mise à jour GTFS",
-        "filter_weekend_placeholder": "Choisir un week-end…"
+        "filter_weekend_placeholder": "Choisir un week-end…",
+        "filter_operators_label": "Opérateurs",
+        "filter_all_operators": "Tous"
     },
     "en": {
         "welcome": "Welcome to",
@@ -347,7 +349,9 @@
         "clear_recents": "Clear",
         "covered_network_label": "Covered network",
         "last_gtfs_update": "Last GTFS update",
-        "filter_weekend_placeholder": "Select a weekend…"
+        "filter_weekend_placeholder": "Select a weekend…",
+        "filter_operators_label": "Operators",
+        "filter_all_operators": "All"
     },
     "de": {
         "welcome": "Willkommen bei",
@@ -522,7 +526,9 @@
         "clear_recents": "Löschen",
         "covered_network_label": "Abgedecktes Netz",
         "last_gtfs_update": "Letztes GTFS-Update",
-        "filter_weekend_placeholder": "Wochenende wählen…"
+        "filter_weekend_placeholder": "Wochenende wählen…",
+        "filter_operators_label": "Anbieter",
+        "filter_all_operators": "Alle"
     },
     "es": {
         "welcome": "Bienvenido a",
@@ -697,7 +703,9 @@
         "clear_recents": "Borrar",
         "covered_network_label": "Red cubierta",
         "last_gtfs_update": "Última actualización GTFS",
-        "filter_weekend_placeholder": "Elegir un fin de semana…"
+        "filter_weekend_placeholder": "Elegir un fin de semana…",
+        "filter_operators_label": "Operadores",
+        "filter_all_operators": "Todos"
     },
     "it": {
         "welcome": "Benvenuti su",
@@ -872,7 +880,9 @@
         "clear_recents": "Cancella",
         "covered_network_label": "Rete coperta",
         "last_gtfs_update": "Ultimo aggiornamento GTFS",
-        "filter_weekend_placeholder": "Scegli un weekend…"
+        "filter_weekend_placeholder": "Scegli un weekend…",
+        "filter_operators_label": "Operatori",
+        "filter_all_operators": "Tutti"
     },
     "pt": {
         "welcome": "Bem-vindo a",
@@ -1047,7 +1057,9 @@
         "clear_recents": "Limpar",
         "covered_network_label": "Rede coberta",
         "last_gtfs_update": "Última atualização GTFS",
-        "filter_weekend_placeholder": "Escolher um fim de semana…"
+        "filter_weekend_placeholder": "Escolher um fim de semana…",
+        "filter_operators_label": "Operadores",
+        "filter_all_operators": "Todos"
     },
     "nl": {
         "welcome": "Welkom bij",
@@ -1222,7 +1234,9 @@
         "clear_recents": "Wissen",
         "covered_network_label": "Gedekt netwerk",
         "last_gtfs_update": "Laatste GTFS-update",
-        "filter_weekend_placeholder": "Kies een weekend…"
+        "filter_weekend_placeholder": "Kies een weekend…",
+        "filter_operators_label": "Vervoerders",
+        "filter_all_operators": "Alle"
     },
     "sq": {
         "welcome": "Mirësevini në",
@@ -1397,7 +1411,9 @@
         "clear_recents": "Pastro",
         "covered_network_label": "Rrjeti i mbuluar",
         "last_gtfs_update": "Përditësimi i fundit GTFS",
-        "filter_weekend_placeholder": "Zgjidh një fundjavë…"
+        "filter_weekend_placeholder": "Zgjidh një fundjavë…",
+        "filter_operators_label": "Operatorët",
+        "filter_all_operators": "Të gjithë"
     },
     "ca": {
         "welcome": "Benvinguts a",
@@ -1572,7 +1588,9 @@
         "clear_recents": "Esborrar",
         "covered_network_label": "Xarxa coberta",
         "last_gtfs_update": "Darrera actualització GTFS",
-        "filter_weekend_placeholder": "Triar un cap de setmana…"
+        "filter_weekend_placeholder": "Triar un cap de setmana…",
+        "filter_operators_label": "Operadors",
+        "filter_all_operators": "Tots"
     },
     "hr": {
         "welcome": "Dobrodošli u",
@@ -1747,7 +1765,9 @@
         "clear_recents": "Očisti",
         "covered_network_label": "Pokrivena mreža",
         "last_gtfs_update": "Posljednje ažuriranje GTFS",
-        "filter_weekend_placeholder": "Odaberi vikend…"
+        "filter_weekend_placeholder": "Odaberi vikend…",
+        "filter_operators_label": "Prijevoznici",
+        "filter_all_operators": "Svi"
     },
     "bg": {
         "welcome": "Добре дошли в",
@@ -1922,7 +1942,9 @@
         "clear_recents": "Изчисти",
         "covered_network_label": "Покрита мрежа",
         "last_gtfs_update": "Последна GTFS актуализация",
-        "filter_weekend_placeholder": "Изберете уикенд…"
+        "filter_weekend_placeholder": "Изберете уикенд…",
+        "filter_operators_label": "Превозвачи",
+        "filter_all_operators": "Всички"
     },
     "da": {
         "welcome": "Velkommen til",
@@ -2097,7 +2119,9 @@
         "clear_recents": "Ryd",
         "covered_network_label": "Dækket netværk",
         "last_gtfs_update": "Seneste GTFS-opdatering",
-        "filter_weekend_placeholder": "Vælg en weekend…"
+        "filter_weekend_placeholder": "Vælg en weekend…",
+        "filter_operators_label": "Operatører",
+        "filter_all_operators": "Alle"
     },
     "et": {
         "welcome": "Tere tulemast",
@@ -2272,7 +2296,9 @@
         "clear_recents": "Tühjenda",
         "covered_network_label": "Kaetud võrk",
         "last_gtfs_update": "Viimane GTFS-uuendus",
-        "filter_weekend_placeholder": "Vali nädalavahetus…"
+        "filter_weekend_placeholder": "Vali nädalavahetus…",
+        "filter_operators_label": "Vedajad",
+        "filter_all_operators": "Kõik"
     },
     "fi": {
         "welcome": "Tervetuloa",
@@ -2447,7 +2473,9 @@
         "clear_recents": "Tyhjennä",
         "covered_network_label": "Katettu verkosto",
         "last_gtfs_update": "Viimeisin GTFS-päivitys",
-        "filter_weekend_placeholder": "Valitse viikonloppu…"
+        "filter_weekend_placeholder": "Valitse viikonloppu…",
+        "filter_operators_label": "Liikennöitsijät",
+        "filter_all_operators": "Kaikki"
     },
     "el": {
         "welcome": "Καλώς ήρθατε στο",
@@ -2622,7 +2650,9 @@
         "clear_recents": "Εκκαθάριση",
         "covered_network_label": "Καλυπτόμενο δίκτυο",
         "last_gtfs_update": "Τελευταία ενημέρωση GTFS",
-        "filter_weekend_placeholder": "Επιλέξτε σαββατοκύριακο…"
+        "filter_weekend_placeholder": "Επιλέξτε σαββατοκύριακο…",
+        "filter_operators_label": "Εταιρείες",
+        "filter_all_operators": "Όλες"
     },
     "hu": {
         "welcome": "Üdvözöljük a",
@@ -2797,7 +2827,9 @@
         "clear_recents": "Törlés",
         "covered_network_label": "Lefedett hálózat",
         "last_gtfs_update": "Utolsó GTFS-frissítés",
-        "filter_weekend_placeholder": "Válassz hétvégét…"
+        "filter_weekend_placeholder": "Válassz hétvégét…",
+        "filter_operators_label": "Szolgáltatók",
+        "filter_all_operators": "Összes"
     },
     "hi": {
         "welcome": "स्वागत है",
@@ -2972,7 +3004,9 @@
         "clear_recents": "साफ़ करें",
         "covered_network_label": "कवर किया गया नेटवर्क",
         "last_gtfs_update": "अंतिम GTFS अपडेट",
-        "filter_weekend_placeholder": "सप्ताहांत चुनें…"
+        "filter_weekend_placeholder": "सप्ताहांत चुनें…",
+        "filter_operators_label": "ऑपरेटर",
+        "filter_all_operators": "सभी"
     },
     "lv": {
         "welcome": "Laipni lūdzam",
@@ -3147,7 +3181,9 @@
         "clear_recents": "Notīrīt",
         "covered_network_label": "Aptvertais tīkls",
         "last_gtfs_update": "Pēdējais GTFS atjauninājums",
-        "filter_weekend_placeholder": "Izvēlēties nedēļas nogali…"
+        "filter_weekend_placeholder": "Izvēlēties nedēļas nogali…",
+        "filter_operators_label": "Pārvadātāji",
+        "filter_all_operators": "Visi"
     },
     "lt": {
         "welcome": "Sveiki atvykę į",
@@ -3322,7 +3358,9 @@
         "clear_recents": "Išvalyti",
         "covered_network_label": "Apimamas tinklas",
         "last_gtfs_update": "Paskutinis GTFS atnaujinimas",
-        "filter_weekend_placeholder": "Pasirinkti savaitgalį…"
+        "filter_weekend_placeholder": "Pasirinkti savaitgalį…",
+        "filter_operators_label": "Vežėjai",
+        "filter_all_operators": "Visi"
     },
     "lb": {
         "welcome": "Wëllkomm op",
@@ -3497,7 +3535,9 @@
         "clear_recents": "Läschen",
         "covered_network_label": "Ofgedeckte Reseau",
         "last_gtfs_update": "Leschte GTFS-Update",
-        "filter_weekend_placeholder": "E Weekend wielen…"
+        "filter_weekend_placeholder": "E Weekend wielen…",
+        "filter_operators_label": "Bedreiwer",
+        "filter_all_operators": "All"
     },
     "mk": {
         "welcome": "Добредојдовте во",
@@ -3672,7 +3712,9 @@
         "clear_recents": "Исчисти",
         "covered_network_label": "Покриена мрежа",
         "last_gtfs_update": "Последно GTFS ажурирање",
-        "filter_weekend_placeholder": "Избери викенд…"
+        "filter_weekend_placeholder": "Избери викенд…",
+        "filter_operators_label": "Превозници",
+        "filter_all_operators": "Сите"
     },
     "ro": {
         "welcome": "Bun venit la",
@@ -3847,7 +3889,9 @@
         "clear_recents": "Șterge",
         "covered_network_label": "Rețea acoperită",
         "last_gtfs_update": "Ultima actualizare GTFS",
-        "filter_weekend_placeholder": "Alege un weekend…"
+        "filter_weekend_placeholder": "Alege un weekend…",
+        "filter_operators_label": "Operatori",
+        "filter_all_operators": "Toți"
     },
     "pl": {
         "welcome": "Witaj w",
@@ -4022,7 +4066,9 @@
         "clear_recents": "Wyczyść",
         "covered_network_label": "Obsługiwana sieć",
         "last_gtfs_update": "Ostatnia aktualizacja GTFS",
-        "filter_weekend_placeholder": "Wybierz weekend…"
+        "filter_weekend_placeholder": "Wybierz weekend…",
+        "filter_operators_label": "Przewoźnicy",
+        "filter_all_operators": "Wszyscy"
     },
     "cs": {
         "welcome": "Vítejte v",
@@ -4197,7 +4243,9 @@
         "clear_recents": "Vymazat",
         "covered_network_label": "Pokrytá síť",
         "last_gtfs_update": "Poslední aktualizace GTFS",
-        "filter_weekend_placeholder": "Vybrat víkend…"
+        "filter_weekend_placeholder": "Vybrat víkend…",
+        "filter_operators_label": "Dopravci",
+        "filter_all_operators": "Všichni"
     },
     "sk": {
         "welcome": "Vitajte v",
@@ -4372,7 +4420,9 @@
         "clear_recents": "Vymazať",
         "covered_network_label": "Pokrytá sieť",
         "last_gtfs_update": "Posledná aktualizácia GTFS",
-        "filter_weekend_placeholder": "Vybrať víkend…"
+        "filter_weekend_placeholder": "Vybrať víkend…",
+        "filter_operators_label": "Dopravcovia",
+        "filter_all_operators": "Všetci"
     },
     "sl": {
         "welcome": "Dobrodošli v",
@@ -4547,7 +4597,9 @@
         "clear_recents": "Počisti",
         "covered_network_label": "Pokrito omrežje",
         "last_gtfs_update": "Zadnja posodobitev GTFS",
-        "filter_weekend_placeholder": "Izberi vikend…"
+        "filter_weekend_placeholder": "Izberi vikend…",
+        "filter_operators_label": "Prevozniki",
+        "filter_all_operators": "Vsi"
     },
     "sv": {
         "welcome": "Välkommen till",
@@ -4722,7 +4774,9 @@
         "clear_recents": "Rensa",
         "covered_network_label": "Täckt nätverk",
         "last_gtfs_update": "Senaste GTFS-uppdatering",
-        "filter_weekend_placeholder": "Välj en helg…"
+        "filter_weekend_placeholder": "Välj en helg…",
+        "filter_operators_label": "Operatörer",
+        "filter_all_operators": "Alla"
     },
     "tr": {
         "welcome": "Hoş geldiniz",
@@ -4897,7 +4951,9 @@
         "clear_recents": "Temizle",
         "covered_network_label": "Kapsanan ağ",
         "last_gtfs_update": "Son GTFS güncellemesi",
-        "filter_weekend_placeholder": "Bir hafta sonu seç…"
+        "filter_weekend_placeholder": "Bir hafta sonu seç…",
+        "filter_operators_label": "Firmalar",
+        "filter_all_operators": "Tümü"
     },
     "uk": {
         "welcome": "Ласкаво просимо до",
@@ -5072,7 +5128,9 @@
         "clear_recents": "Очистити",
         "covered_network_label": "Охоплена мережа",
         "last_gtfs_update": "Останнє оновлення GTFS",
-        "filter_weekend_placeholder": "Обрати вихідні…"
+        "filter_weekend_placeholder": "Обрати вихідні…",
+        "filter_operators_label": "Перевізники",
+        "filter_all_operators": "Усі"
     },
     "ru": {
         "welcome": "Добро пожаловать в",
@@ -5247,7 +5305,9 @@
         "clear_recents": "Очистить",
         "covered_network_label": "Охваченная сеть",
         "last_gtfs_update": "Последнее обновление GTFS",
-        "filter_weekend_placeholder": "Выбрать выходные…"
+        "filter_weekend_placeholder": "Выбрать выходные…",
+        "filter_operators_label": "Перевозчики",
+        "filter_all_operators": "Все"
     },
     "be": {
         "welcome": "Сардэчна запрашаем у",
@@ -5422,6 +5482,8 @@
         "clear_recents": "Ачысціць",
         "covered_network_label": "Ахопленая сетка",
         "last_gtfs_update": "Апошняе абнаўленне GTFS",
-        "filter_weekend_placeholder": "Абраць выхадныя…"
+        "filter_weekend_placeholder": "Абраць выхадныя…",
+        "filter_operators_label": "Перавозчыкі",
+        "filter_all_operators": "Усе"
     }
 }

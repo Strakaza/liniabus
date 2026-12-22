@@ -65,7 +65,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 
 {# CSS global #}
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=49">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=54">
 
 {# Hreflang alternates #}
 {% include 'hreflang.html' %}
@@ -84,6 +84,7 @@
     "supportedLangs": {{ supported_langs | tojson }},
     "translations": {{ t_dict | tojson }},
     "operators": {{ operators_config | tojson }},
+    "activeOperators": {{ covered_operators | map(attribute='id') | list | tojson }},
     "feedMeta": {{ feed_meta | tojson }}
 }
 </script>
@@ -97,6 +98,7 @@
                 window.SUPPORTED_LANGS = parsed.supportedLangs;
                 window.TRANSLATIONS = parsed.translations;
                 window.OPERATORS = parsed.operators;
+                window.ACTIVE_OPERATORS = Array.isArray(parsed.activeOperators) ? parsed.activeOperators : [];
                 window.FEED_META = parsed.feedMeta || {};
             }
         } catch (e) {
@@ -104,7 +106,7 @@
         }
     })();
 </script>
-<script src="{{ url_for('static', filename='utils.js') }}?v=25" defer></script>
+<script src="{{ url_for('static', filename='utils.js') }}?v=27" defer></script>
 <script src="{{ url_for('static', filename='i18n.js') }}?v=18" defer></script>
 {% if umami_website_id %}
 <script defer src="{{ umami_script_url }}" data-website-id="{{ umami_website_id }}"{% if umami_domains %} data-domains="{{ umami_domains }}"{% endif %}></script>

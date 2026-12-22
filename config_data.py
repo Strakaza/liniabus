@@ -7,6 +7,10 @@ OPERATORS = {
         "name": "FlixBus",
         "color": "#73d700",
         "hover": "#5cb800",
+        "badge_bg": "rgba(115, 215, 0, 0.14)",
+        "badge_text": "#3b7600",
+        "badge_dark_bg": "rgba(115, 215, 0, 0.16)",
+        "badge_dark_text": "#a3f244",
         "priority": 100,
         "prefixes": ["FLXEU_", "FLXTR_", "FLX_", "FLX-"],
         "booking_urls": {
@@ -29,6 +33,23 @@ OPERATORS = {
             "default": "https://www.flixbus.com/",
         },
     },
+    "paco": {
+        "id": "paco",
+        "name": "PACO",
+        "color": "#122D47",
+        "dark_color": "#58a6ff",
+        "hover": "#0c1f33",
+        "badge_bg": "rgba(18, 45, 71, 0.10)",
+        "badge_text": "#122D47",
+        "badge_dark_bg": "rgba(88, 166, 255, 0.16)",
+        "badge_dark_text": "#7cc0ff",
+        "priority": 80,
+        "prefixes": ["PACO_", "PACO-"],
+        "booking_urls": {
+            "fr": "https://paco.fr/",
+            "default": "https://paco.fr/",
+        },
+    },
     # Pour intégrer un nouvel opérateur GTFS :
     # 1. Ajouter une entrée dans OPERATORS (id, name, color, hover, priority, prefixes, booking_urls)
     # 2. Ajouter son/ses flux dans GTFS_SOURCES ci-dessous
@@ -45,6 +66,11 @@ GTFS_SOURCES = {
         "url": "https://gtfs.gis.flix.tech/gtfs_generic_turkey.zip",
         "prefix": "FLXTR_",
     },
+    "paco": {
+        "operator": "paco",
+        "url": "https://www.data.gouv.fr/api/1/datasets/r/21c129a2-3bc5-4376-a89f-aca8c36bd872",
+        "prefix": "PACO_",
+    },
 }
 
 DEFAULT_OPERATOR_STYLE = {
@@ -52,6 +78,10 @@ DEFAULT_OPERATOR_STYLE = {
     "name": "Bus",
     "color": "#6b7280",
     "hover": "#4b5563",
+    "badge_bg": "rgba(107, 114, 128, 0.12)",
+    "badge_text": "#4b5563",
+    "badge_dark_bg": "rgba(148, 163, 184, 0.16)",
+    "badge_dark_text": "#cbd5e1",
     "priority": 10,
     "prefixes": [],
 }

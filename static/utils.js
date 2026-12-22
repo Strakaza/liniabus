@@ -37,6 +37,41 @@
         return FALLBACK_OPERATOR;
     }
 
+    function getOperatorColor(opId) {
+        const op = getOperatorInfo(opId);
+        const dark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
+        return (dark && op.dark_color) ? op.dark_color : (op.color || FALLBACK_OPERATOR.color);
+    }
+
+    function _hexToRgba(hex, alpha) {
+        if (!hex || typeof hex !== 'string' || !hex.startsWith('#')) return null;
+        const clean = hex.slice(1);
+        const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+        if (full.length !== 6) return null;
+        const r = parseInt(full.slice(0, 2), 16);
+        const g = parseInt(full.slice(2, 4), 16);
+        const b = parseInt(full.slice(4, 6), 16);
+        if (![r, g, b].every(Number.isFinite)) return null;
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+
+    function getOperatorBadgeStyle(opId) {
+        const op = getOperatorInfo(opId);
+        const dark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
+        if (dark) {
+            const col = op.dark_color || op.color || FALLBACK_OPERATOR.color;
+            return {
+                bg: op.badge_dark_bg || _hexToRgba(col, 0.16) || 'rgba(148, 163, 184, 0.16)',
+                text: op.badge_dark_text || col
+            };
+        }
+        const col = op.color || FALLBACK_OPERATOR.color;
+        return {
+            bg: op.badge_bg || _hexToRgba(col, 0.12) || 'rgba(107, 114, 128, 0.12)',
+            text: op.badge_text || col
+        };
+    }
+
     const pendingTrackEvents = [];
     let trackFlushTimer = null;
     let trackFlushAttempts = 0;
@@ -653,6 +688,8 @@
         escapeHTML,
         isValidCoord,
         getOperatorInfo,
+        getOperatorColor,
+        getOperatorBadgeStyle,
         getOperatorBookingUrl,
         buildBookingLinkHTML,
         trackEvent,

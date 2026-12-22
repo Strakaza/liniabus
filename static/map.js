@@ -4,6 +4,8 @@ document.addEventListener('DOMContentLoaded', function () {
         escapeHTML,
         isValidCoord,
         getOperatorInfo,
+        getOperatorColor,
+        getOperatorBadgeStyle,
         buildBookingLinkHTML,
         trackEvent = () => {},
         showToast: _showToast,
@@ -160,8 +162,10 @@ document.addEventListener('DOMContentLoaded', function () {
     let weekendMode = false;
     let roundtripOnly = false;
     let pickerMinDate = feedMinDate;
-    let selectedOperator = 'all';
+    const globalActiveOperators = Array.isArray(window.ACTIVE_OPERATORS) ? window.ACTIVE_OPERATORS : [];
+    let selectedOperators = new Set(); // vide = Tous les opérateurs ; sinon liste explicite des opérateurs retenus
     let availableOperators = [];
+    let isoAvailableOperators = [];
     let isFiltersOpen = false;
     let activeSort = 'duration';
     let localFilterText = '';
@@ -238,6 +242,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const roundtripDescEl = document.getElementById('roundtripDesc');
     const operatorFilterGroup = document.getElementById('operatorFilterGroup');
     const operatorFilterPills = document.getElementById('operatorFilterPills');
+    const operatorReadout = document.getElementById('operatorReadout');
 
     const changesBarEl = document.getElementById('changesBar');
     const sortBar = document.getElementById('sortBar');
@@ -396,7 +401,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (weekendMode && selectedWeekend) url.searchParams.set('weekend', selectedWeekend);
         else if (selectedDate) url.searchParams.set('date', selectedDate);
         if (roundtripOnly && !weekendMode) url.searchParams.set('roundtrip', '1');
-        if (selectedOperator !== 'all') url.searchParams.set('op', selectedOperator);
+        if (selectedOperators.size > 0) url.searchParams.set('op', getSelectedOperatorsParam());
 
         return url.toString();
     }
@@ -768,6 +773,14 @@ document.addEventListener('DOMContentLoaded', function () {
         populateWeekendSelect();
     }
 
+    function getSelectedOperatorsParam() {
+        const ordered = availableOperators.filter(op => selectedOperators.has(op));
+        selectedOperators.forEach(op => {
+            if (!ordered.includes(op)) ordered.push(op);
+        });
+        return ordered.join(',');
+    }
+
     function buildFilterQueryParams() {
         const qs = new URLSearchParams();
         if (weekendMode && selectedWeekend) {
@@ -778,59 +791,150 @@ document.addEventListener('DOMContentLoaded', function () {
         if (roundtripOnly && !weekendMode) {
             qs.set('roundtrip', '1');
         }
+        if (selectedOperators.size > 0) {
+            qs.set('operators', getSelectedOperatorsParam());
+        }
         return qs;
+    }
+
+    function renderOperatorBadgesHTML(opIds) {
+        if (!Array.isArray(opIds) || !opIds.length || availableOperators.length < 2) return '';
+        return opIds.map(opId => {
+            const info = getOperatorInfo(opId);
+            const st = getOperatorBadgeStyle(opId);
+            return `<span class="op-badge" style="background:${escapeHTML(st.bg)};color:${escapeHTML(st.text)};">${escapeHTML(info.name)}</span>`;
+        }).join('');
+    }
+
+    function getCurrentOriginOperatorsSet() {
+        if (currentMode === 'direct' && isoOrigins.length > 0) {
+            if (currentSubTab === 'lines') {
+                const s = new Set();
+                activeLines.forEach(r => { if (r.operator) s.add(r.operator); });
+                return s;
+            }
+            if (isoAvailableOperators.length > 0) {
+                return new Set(isoAvailableOperators);
+            }
+            const s = new Set();
+            isoDestinations.forEach(d => (d.operators || []).forEach(op => s.add(op)));
+            return s;
+        }
+        if (currentMode === 'meeting' && meetingData) {
+            if (Array.isArray(meetingData.available_operators)) {
+                return new Set(meetingData.available_operators);
+            }
+            const s = new Set();
+            (meetingData.meetings || []).forEach(m => {
+                (m.operators_a || []).forEach(op => s.add(op));
+                (m.operators_b || []).forEach(op => s.add(op));
+            });
+            return s;
+        }
+        return null;
     }
 
     function renderOperatorFilterPills() {
         if (!operatorFilterGroup || !operatorFilterPills) return;
-        const opsSet = new Set();
-        if (currentMode === 'direct') {
-            if (currentSubTab === 'lines') {
-                activeLines.forEach(r => { if (r.operator) opsSet.add(r.operator); });
-            } else {
-                isoDestinations.forEach(d => (d.operators || []).forEach(op => opsSet.add(op)));
-            }
-        } else if (meetingData && meetingData.meetings) {
-            meetingData.meetings.forEach(m => {
-                (m.operators_a || []).forEach(op => opsSet.add(op));
-                (m.operators_b || []).forEach(op => opsSet.add(op));
-            });
+        const opsOrdered = [];
+        const addOp = (op) => {
+            if (op && !opsOrdered.includes(op)) opsOrdered.push(op);
+        };
+        globalActiveOperators.forEach(addOp);
+        isoAvailableOperators.forEach(addOp);
+        activeLines.forEach(r => { if (r.operator) addOp(r.operator); });
+        if (meetingData && Array.isArray(meetingData.available_operators)) {
+            meetingData.available_operators.forEach(addOp);
         }
-        availableOperators = Array.from(opsSet).sort();
+        availableOperators = opsOrdered;
 
         if (availableOperators.length < 2) {
-            selectedOperator = 'all';
+            selectedOperators.clear();
             operatorFilterGroup.style.display = 'none';
             operatorFilterPills.innerHTML = '';
             return;
         }
 
-        if (selectedOperator !== 'all' && !availableOperators.includes(selectedOperator)) {
-            selectedOperator = 'all';
+        // Retire tout opérateur inconnu de la sélection et normalise si tous sont cochés
+        Array.from(selectedOperators).forEach(opId => {
+            if (!availableOperators.includes(opId)) selectedOperators.delete(opId);
+        });
+        if (selectedOperators.size >= availableOperators.length) {
+            selectedOperators.clear();
         }
 
-        const pills = [
-            `<button type="button" class="filter-pill ${selectedOperator === 'all' ? 'active' : ''}" data-op="all">${escapeHTML(i18n.t('filter_all'))}</button>`
+        const isAllSelected = selectedOperators.size === 0;
+        if (operatorReadout) {
+            operatorReadout.textContent = isAllSelected
+                ? i18n.t('filter_all_operators')
+                : availableOperators
+                    .filter(id => selectedOperators.has(id))
+                    .map(id => getOperatorInfo(id).name)
+                    .join(', ');
+        }
+        const currentOriginOps = getCurrentOriginOperatorsSet();
+
+        const checkSvg = '<svg class="op-checkbox-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6.2L4.9 8.6L9.5 3.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+        const items = [
+            `
+            <label class="op-checkbox-pill ${isAllSelected ? 'is-checked' : ''}">
+                <input type="checkbox" class="op-checkbox-input" data-op="all" ${isAllSelected ? 'checked' : ''} />
+                <span class="op-checkbox-box" aria-hidden="true">${checkSvg}</span>
+                <span>${escapeHTML(i18n.t('filter_all_operators'))}</span>
+            </label>
+            `
         ];
         availableOperators.forEach(opId => {
             const info = getOperatorInfo(opId);
-            pills.push(`
-                <button type="button" class="filter-pill ${selectedOperator === opId ? 'active' : ''}" data-op="${escapeHTML(opId)}">
-                    <span class="filter-dot" style="background:${escapeHTML(info.color)};"></span>
+            const isChecked = isAllSelected || selectedOperators.has(opId);
+            const isUnavailable = currentOriginOps !== null && !currentOriginOps.has(opId);
+            items.push(`
+                <label class="op-checkbox-pill ${isChecked ? 'is-checked' : ''}${isUnavailable ? ' is-unavailable' : ''}">
+                    <input type="checkbox" class="op-checkbox-input" data-op="${escapeHTML(opId)}" ${isChecked ? 'checked' : ''} />
+                    <span class="op-checkbox-box" aria-hidden="true">${checkSvg}</span>
                     <span>${escapeHTML(info.name)}</span>
-                </button>
+                </label>
             `);
         });
-        operatorFilterPills.innerHTML = pills.join('');
+        operatorFilterPills.innerHTML = items.join('');
         operatorFilterGroup.style.display = '';
 
-        operatorFilterPills.querySelectorAll('.filter-pill').forEach(btn => {
-            btn.addEventListener('click', () => {
-                selectedOperator = btn.dataset.op;
+        operatorFilterPills.querySelectorAll('.op-checkbox-input').forEach(input => {
+            input.addEventListener('change', () => {
+                const opVal = input.dataset.op;
+                if (opVal === 'all') {
+                    if (selectedOperators.size === 0) {
+                        input.checked = true;
+                        return;
+                    }
+                    selectedOperators.clear();
+                } else if (selectedOperators.size === 0) {
+                    // Passage depuis "Tous" : décocher un opérateur conserve uniquement tous les autres
+                    if (!input.checked) {
+                        availableOperators.forEach(id => {
+                            if (id !== opVal) selectedOperators.add(id);
+                        });
+                    }
+                } else if (input.checked) {
+                    selectedOperators.add(opVal);
+                    if (availableOperators.every(id => selectedOperators.has(id))) {
+                        selectedOperators.clear();
+                    }
+                } else {
+                    selectedOperators.delete(opVal);
+                    // Évite un état vide (0 opérateur coché) en revenant à "Tous"
+                    if (selectedOperators.size === 0) {
+                        selectedOperators.clear();
+                    }
+                }
                 renderOperatorFilterPills();
                 renderActiveFilterChips();
-                refreshView(false);
-                syncUrlState(true);
+                const hasLoadedData = (currentMode === 'direct' && isoOrigins.length > 0) ||
+                    (currentMode === 'meeting' && meetingOriginA && meetingOriginB);
+                if (hasLoadedData) {
+                    triggerServerRefetch();
+                }
             });
         });
     }
@@ -853,8 +957,12 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!isLinesTab && roundtripOnly && !weekendMode) {
             chips.push({ key: 'roundtrip', label: i18n.t('filter_return_title') });
         }
-        if (selectedOperator !== 'all') {
-            chips.push({ key: 'op', label: getOperatorInfo(selectedOperator).name });
+        if (selectedOperators.size > 0) {
+            availableOperators.forEach(opId => {
+                if (selectedOperators.has(opId)) {
+                    chips.push({ key: 'op', opId, label: getOperatorInfo(opId).name });
+                }
+            });
         }
 
         if (filtersActiveBadge) {
@@ -870,7 +978,7 @@ document.addEventListener('DOMContentLoaded', function () {
         }
 
         activeFilterChipsEl.innerHTML = chips.map(ch => `
-            <button type="button" class="active-filter-chip" data-clear-filter="${ch.key}">
+            <button type="button" class="active-filter-chip" data-clear-filter="${ch.key}"${ch.opId ? ` data-clear-op="${escapeHTML(ch.opId)}"` : ''}>
                 <span>${escapeHTML(ch.label)}</span>
                 <span aria-hidden="true">×</span>
             </button>
@@ -899,11 +1007,12 @@ document.addEventListener('DOMContentLoaded', function () {
                     syncFilterControlsUI();
                     triggerServerRefetch();
                 } else if (k === 'op') {
-                    selectedOperator = 'all';
+                    const opId = btn.dataset.clearOp;
+                    if (opId) selectedOperators.delete(opId);
+                    else selectedOperators.clear();
                     renderOperatorFilterPills();
                     renderActiveFilterChips();
-                    refreshView(false);
-                    syncUrlState(true);
+                    triggerServerRefetch();
                 }
             });
         });
@@ -966,6 +1075,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (durationFilterGroup) durationFilterGroup.style.display = isLinesTab ? 'none' : '';
         if (whenFilterGroup) whenFilterGroup.style.display = isLinesTab ? 'none' : '';
         if (returnFilterGroup) returnFilterGroup.style.display = isLinesTab ? 'none' : '';
+        if (operatorFilterGroup) operatorFilterGroup.classList.toggle('features-filter-divider', !isLinesTab);
         if (filtersToggleBtn) {
             const showFilterToggle = !isLinesTab || availableOperators.length >= 2;
             filtersToggleBtn.style.display = showFilterToggle ? '' : 'none';
@@ -1844,9 +1954,13 @@ document.addEventListener('DOMContentLoaded', function () {
                     ? `${formatDateShort(item.valid_from)} → ${formatDateShort(item.valid_to)}`
                     : '';
                 const hasDest = clickable && destById.has(item.dest_stop_id);
+                const opTag = (availableOperators.length >= 2 && item.operator)
+                    ? renderOperatorBadgesHTML([item.operator])
+                    : '';
                 return `
-                    <li class="linia-change-item ${hasDest ? 'clickable' : ''}" data-change-dest="${escapeHTML(item.dest_stop_id)}">
+                    <li class="linia-change-item ${hasDest ? 'clickable' : ''}" data-change-dest="${escapeHTML(item.dest_stop_id)}" data-change-op="${escapeHTML(item.operator || '')}">
                         <span class="linia-change-badge ${cls}">${escapeHTML(label)}</span>
+                        ${opTag}
                         <span class="linia-change-dest">${escapeHTML(item.dest_name)}</span>
                         ${range ? `<span class="linia-change-dates">${escapeHTML(range)}</span>` : ''}
                     </li>
@@ -1879,7 +1993,7 @@ document.addEventListener('DOMContentLoaded', function () {
         changesBarEl.querySelectorAll('.linia-change-item.clickable').forEach(li => {
             li.addEventListener('click', () => {
                 const dest = destById.get(li.dataset.changeDest);
-                if (dest) openDirectDetail(dest);
+                if (dest) openDirectDetail(dest, { activeOperator: li.dataset.changeOp || null });
             });
         });
     }
@@ -1901,7 +2015,9 @@ document.addEventListener('DOMContentLoaded', function () {
             const qs = buildFilterQueryParams();
             qs.set('stop_ids', cleanIds.join(','));
             const isoUrl = `/api/features/isochrone?${qs.toString()}`;
-            const changesUrl = `/api/line_changes?stop_ids=${encodeURIComponent(cleanIds.join(','))}`;
+            const changesQs = new URLSearchParams({ stop_ids: cleanIds.join(',') });
+            if (selectedOperators.size > 0) changesQs.set('operators', getSelectedOperatorsParam());
+            const changesUrl = `/api/line_changes?${changesQs.toString()}`;
             const stopInfoUrl = `/api/stop_info/${encodeURIComponent(cleanIds[0])}`;
 
             const [isoRes, chRes, linesRes] = await Promise.all([
@@ -1917,7 +2033,9 @@ document.addEventListener('DOMContentLoaded', function () {
             const chData = chRes && chRes.ok ? await chRes.json().catch(() => null) : null;
             const linesData = linesRes && linesRes.ok ? await linesRes.json().catch(() => null) : null;
 
+            const serverAvailOps = Array.isArray(data.available_operators) ? data.available_operators : [];
             isoOrigins = Array.isArray(data.origins) && data.origins.length ? data.origins : (data.origin ? [data.origin] : []);
+            isoAvailableOperators = serverAvailOps;
             isoDestinations = data.destinations || [];
             isoEdges = parseNetworkEdges(data.edges || []);
             isoLineChanges = chData;
@@ -1933,7 +2051,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
 
             if (destTabCount) destTabCount.textContent = String(isoDestinations.length);
-            if (linesTabCount) linesTabCount.textContent = String(activeLines.length);
+            if (linesTabCount) linesTabCount.textContent = String(getFilteredLines().length);
 
             // Multi-origines : l'onglet Lignes correspond à la ville principale uniquement ; on le masque si >= 2 origines
             if (directSubTabs) {
@@ -2106,7 +2224,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const maxMin = maxHoursFilter > 0 ? maxHoursFilter * 60 : Infinity;
         const list = isoDestinations.filter(d => {
             if (maxMin < Infinity && (d.duration_min === null || d.duration_min > maxMin)) return false;
-            if (selectedOperator !== 'all' && !(d.operators || []).includes(selectedOperator)) return false;
+            if (selectedOperators.size > 0 && !(d.operators || []).some(op => selectedOperators.has(op))) return false;
             if (localFilterText && !(d.stop_name || '').toLowerCase().includes(localFilterText)) return false;
             return true;
         });
@@ -2128,7 +2246,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     function getFilteredLines() {
         return activeLines.filter(r => {
-            if (selectedOperator !== 'all' && r.operator !== selectedOperator) return false;
+            if (selectedOperators.size > 0 && !selectedOperators.has(r.operator)) return false;
             if (localFilterText) {
                 const inName = (r.display_name || '').toLowerCase().includes(localFilterText);
                 const inOrigin = (r.origin || '').toLowerCase().includes(localFilterText);
@@ -2146,9 +2264,10 @@ document.addEventListener('DOMContentLoaded', function () {
         const maxMin = maxHoursFilter > 0 ? maxHoursFilter * 60 : Infinity;
         const list = meetingData.meetings.filter(m => {
             if (maxMin < Infinity && (m.max_duration === null || m.max_duration > maxMin)) return false;
-            if (selectedOperator !== 'all') {
-                const ops = [...(m.operators_a || []), ...(m.operators_b || [])];
-                if (!ops.includes(selectedOperator)) return false;
+            if (selectedOperators.size > 0) {
+                const hasA = (m.operators_a || []).some(op => selectedOperators.has(op));
+                const hasB = (m.operators_b || []).some(op => selectedOperators.has(op));
+                if (!hasA || !hasB) return false;
             }
             if (localFilterText && !(m.stop_name || '').toLowerCase().includes(localFilterText)) return false;
             return true;
@@ -2260,7 +2379,7 @@ document.addEventListener('DOMContentLoaded', function () {
             resultsCountEl.textContent = i18n.t('features_dest_count', { count: filteredDests.length });
             updateLegend(filteredDests, d => d.duration_min);
 
-            if (!localFilterText && selectedOperator === 'all') {
+            if (!localFilterText && selectedOperators.size === 0) {
                 isoOrigins.forEach(orig => {
                     if (orig.region_id) {
                         activeRegionStats.set(orig.region_id, { minTime: 0, bestItem: null, count: 0 });
@@ -2329,10 +2448,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 bounds.extend([dest.stop_lat, dest.stop_lon]);
             });
 
+            if (linesTabCount) linesTabCount.textContent = String(getFilteredLines().length);
             if (currentSubTab === 'lines') {
-                const filteredLines = getFilteredLines();
-                if (linesTabCount) linesTabCount.textContent = String(filteredLines.length);
-                renderLinesList(filteredLines);
+                renderLinesList(getFilteredLines());
             } else {
                 renderDestinationsList(filteredDests);
             }
@@ -2452,6 +2570,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const seasonalTag = dest.is_seasonal && dest.valid_from && dest.valid_to
                 ? `<span class="linia-change-badge is-seasonal">${escapeHTML(formatDateShort(dest.valid_from))}–${escapeHTML(formatDateShort(dest.valid_to))}</span>`
                 : '';
+            const opBadges = renderOperatorBadgesHTML(dest.operators);
 
             html += `
                 <li class="features-row" data-stop-id="${escapeHTML(dest.stop_id)}">
@@ -2462,7 +2581,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         <span class="features-row-dur" style="color:${band.color};">${escapeHTML(formatDuration(dest.duration_min))}</span>
                     </div>
                     ${freqTxt ? `<div class="features-row-schedule">${escapeHTML(freqTxt)}</div>` : ''}
-                    ${(originTag || seasonalTag || distTxt) ? `<div class="features-row-meta"><span class="features-row-tags">${originTag}${seasonalTag}</span>${distTxt ? `<span class="features-row-dist">${escapeHTML(distTxt)}</span>` : ''}</div>` : ''}
+                    ${(opBadges || originTag || seasonalTag || distTxt) ? `<div class="features-row-meta"><span class="features-row-tags">${opBadges}${originTag}${seasonalTag}</span>${distTxt ? `<span class="features-row-dist">${escapeHTML(distTxt)}</span>` : ''}</div>` : ''}
                 </li>
             `;
         });
@@ -2524,6 +2643,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
             const totalStops = line.stops_count || (allStops ? allStops.length : (line.downstream_count || 1));
             const stopsLabel = i18n.t('stops_count', { count: totalStops });
+            const lineOpBadge = line.operator ? renderOperatorBadgesHTML([line.operator]) : '';
 
             html += `
                 <li class="features-row line-row" data-trip-id="${escapeHTML(line.trip_id)}">
@@ -2535,6 +2655,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     </div>
                     ${freqTxt ? `<div class="features-row-schedule">${escapeHTML(freqTxt)}</div>` : ''}
                     ${viaTxt ? `<div class="line-row-via">${escapeHTML(viaTxt)}</div>` : ''}
+                    ${lineOpBadge ? `<div class="line-row-meta">${lineOpBadge}</div>` : ''}
                 </li>
             `;
         });
@@ -2802,9 +2923,23 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     async function openDirectDetail(dest, options = {}) {
-        const { userTriggered = true } = options;
-        if (!dest || !dest.sample_trip_id) return;
-        const srcOrigin = getOriginById(dest.best_origin_id);
+        const { userTriggered = true, activeOperator = null } = options;
+        if (!dest) return;
+        const byOp = (dest.by_operator && typeof dest.by_operator === 'object') ? dest.by_operator : null;
+        const rawOpKeys = byOp ? Object.keys(byOp) : [];
+        const opKeys = selectedOperators.size > 0
+            ? rawOpKeys.filter(k => selectedOperators.has(k))
+            : rawOpKeys;
+        let chosenOp = null;
+        if (activeOperator && byOp && byOp[activeOperator] && (selectedOperators.size === 0 || selectedOperators.has(activeOperator))) {
+            chosenOp = activeOperator;
+        } else if (opKeys.length > 0) {
+            chosenOp = opKeys.find(k => byOp[k] && byOp[k].sample_trip_id === dest.sample_trip_id) || opKeys[0];
+        }
+        const activeData = (chosenOp && byOp && byOp[chosenOp]) ? byOp[chosenOp] : dest;
+        const tripIdToLoad = activeData.sample_trip_id || dest.sample_trip_id;
+        if (!tripIdToLoad) return;
+        const srcOrigin = getOriginById(activeData.best_origin_id || dest.best_origin_id);
         if (!srcOrigin) return;
 
         showLoading(i18n.t('loading'));
@@ -2812,14 +2947,16 @@ document.addEventListener('DOMContentLoaded', function () {
         previewLayer.clearLayers();
 
         try {
-            const res = await fetch(`/api/trip_details/${encodeURIComponent(dest.sample_trip_id)}`);
+            const res = await fetch(`/api/trip_details/${encodeURIComponent(tripIdToLoad)}`);
             const trip = await res.json();
             if (!res.ok) {
                 showToast(i18n.t('err_load_trip'), 'error');
                 return;
             }
 
-            const accentColor = getBandForMinutes(dest.duration_min).line;
+            const dispDur = activeData.duration_min ?? dest.duration_min;
+            const dispDist = activeData.distance_km ?? dest.distance_km;
+            const accentColor = getBandForMinutes(dispDur).line;
             const op = getOperatorInfo(trip.operator);
             const bounds = await drawTripOnMap(trip, accentColor, srcOrigin.stop_id, dest.stop_id);
 
@@ -2831,18 +2968,28 @@ document.addEventListener('DOMContentLoaded', function () {
                     : (srcOrigin.stop_name || i18n.t('btn_back'));
             }
             detailTitle.textContent = `${srcOrigin.stop_name} → ${dest.stop_name}`;
-            detailSubtitle.textContent = `${op.name} · ${formatDuration(dest.duration_min)}${dest.distance_km ? ` · ${dest.distance_km} km` : ''}`;
+            detailSubtitle.textContent = `${op.name} · ${formatDuration(dispDur)}${dispDist ? ` · ${dispDist} km` : ''}`;
 
             const scheduleSource = {
-                avg_daily_departures: dest.avg_daily_departures ?? trip.avg_daily_departures,
-                departures_per_week: dest.departures_per_week ?? trip.departures_per_week,
-                first_departure_min: dest.first_departure_min ?? trip.first_departure_min,
-                last_departure_min: dest.last_departure_min ?? trip.last_departure_min,
-                days_mask: dest.days_mask ?? trip.days_mask,
-                is_seasonal: dest.is_seasonal ?? trip.is_seasonal,
-                valid_from: dest.valid_from ?? trip.valid_from,
-                valid_to: dest.valid_to ?? trip.valid_to
+                avg_daily_departures: activeData.avg_daily_departures ?? trip.avg_daily_departures,
+                departures_per_week: activeData.departures_per_week ?? trip.departures_per_week,
+                first_departure_min: activeData.first_departure_min ?? trip.first_departure_min,
+                last_departure_min: activeData.last_departure_min ?? trip.last_departure_min,
+                days_mask: activeData.days_mask ?? trip.days_mask,
+                is_seasonal: activeData.is_seasonal ?? trip.is_seasonal,
+                valid_from: activeData.valid_from ?? trip.valid_from,
+                valid_to: activeData.valid_to ?? trip.valid_to
             };
+            const opSwitcherHtml = opKeys.length >= 2
+                ? `<div class="detail-op-switcher" role="tablist">${opKeys.map(opId => {
+                    const info = getOperatorInfo(opId);
+                    const st = getOperatorBadgeStyle(opId);
+                    const durVal = byOp[opId] ? byOp[opId].duration_min : null;
+                    const isAct = opId === chosenOp;
+                    const tintStyle = isAct ? '' : ` style="background:${escapeHTML(st.bg)};color:${escapeHTML(st.text)};border-color:transparent;"`;
+                    return `<button type="button" class="detail-op-btn ${isAct ? 'active' : ''}" data-detail-op="${escapeHTML(opId)}" role="tab" aria-selected="${isAct}"${tintStyle}><span>${escapeHTML(info.name)}</span>${durVal !== null && durVal !== undefined ? `<span class="detail-op-btn-dur">${escapeHTML(formatDuration(durVal))}</span>` : ''}</button>`;
+                }).join('')}</div>`
+                : '';
             const daysHtml = renderOperatingDaysHTML(scheduleSource.days_mask, i18n.t, scheduleSource);
             const bookingHtml = buildBookingLinkHTML(
                 trip.operator,
@@ -2859,11 +3006,12 @@ document.addEventListener('DOMContentLoaded', function () {
                     lang: window.CURRENT_LANG || 'fr'
                 });
             }
-            const roundtripBadge = dest.has_return
+            const roundtripBadge = (activeData.has_return ?? dest.has_return)
                 ? `<div class="features-detail-meta-row"><span class="features-meta-pill">${escapeHTML(i18n.t('features_roundtrip_btn'))}</span></div>`
                 : '';
 
             detailBody.innerHTML = `
+                ${opSwitcherHtml}
                 ${daysHtml}
                 ${roundtripBadge}
                 ${bookingHtml ? `<div class="features-detail-booking">${bookingHtml}</div>` : ''}
@@ -2876,6 +3024,15 @@ document.addEventListener('DOMContentLoaded', function () {
                     ${buildTimelineHTML(trip.stops || [], srcOrigin.stop_id, dest.stop_id)}
                 </div>
             `;
+
+            detailBody.querySelectorAll('[data-detail-op]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const targetOp = btn.dataset.detailOp;
+                    if (targetOp && targetOp !== chosenOp) {
+                        openDirectDetail(dest, { userTriggered: false, activeOperator: targetOp });
+                    }
+                });
+            });
 
             const depBtn = document.getElementById('detailDepartBtn');
             if (depBtn) {
@@ -2938,7 +3095,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const lastStop = stops.length ? stops[stops.length - 1] : null;
             const bounds = await drawTripOnMap(
                 trip,
-                op.color,
+                getOperatorColor(trip.operator),
                 firstStop ? firstStop.stop_id : primary.stop_id,
                 lastStop ? lastStop.stop_id : null
             );
@@ -3190,6 +3347,8 @@ document.addEventListener('DOMContentLoaded', function () {
     document.addEventListener('linia-theme-changed', () => {
         syncMapThemePalette();
         renderOriginChips();
+        renderOperatorFilterPills();
+        renderChangesBar();
         if ((currentMode === 'direct' && isoOrigins.length > 0) || (currentMode === 'meeting' && meetingData)) {
             refreshView(false);
         }
@@ -3214,14 +3373,21 @@ document.addEventListener('DOMContentLoaded', function () {
     const qRoute = params.get('route');
     const qSearch = params.get('q');
     const qMaxH = Number(params.get('max_h') || 0);
-    const qOp = params.get('op');
+    const qOp = params.get('operators') || params.get('op');
 
     if (Number.isFinite(qMaxH) && qMaxH > 0 && qMaxH < 24) {
         setDurationFilter(qMaxH, false);
     }
-    if (qOp) {
-        selectedOperator = qOp;
+    if (qOp && qOp !== 'all') {
+        const reg = window.OPERATORS || {};
+        qOp.split(',').forEach(part => {
+            const id = part.trim().toLowerCase();
+            if (id && id !== 'all' && (reg[id] || id === 'other')) {
+                selectedOperators.add(id);
+            }
+        });
     }
+    renderOperatorFilterPills();
     const qWeekend = (params.get('weekend') || '').trim();
     if (qWeekend === '1' && availableWeekends.length > 0) {
         whenMode = 'weekend';

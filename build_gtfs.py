@@ -198,17 +198,31 @@ CITY_CANONICAL_PREFIXES = {
     "marmaris": "Marmaris",
     "kusadasi": "Kuşadası",
     "edirne": "Edirne",
+    "saint denis universite": "Paris",
+    "avranche": "Avranches",
+    "aime": "Aime-la Plagne",
+    "st gervais le fayet": "Saint-Gervais-les-Bains",
+    "saint gervais le fayet": "Saint-Gervais-les-Bains",
+    "charleville mezieres": "Charleville-Mézières",
 }
 
 # Villes dont le nom est aussi un préfixe courant d'autres communes (ex. Porto Cesareo, Porto San Giorgio) :
 # correspondance exacte uniquement (jamais par préfixe).
-EXACT_ONLY_CANONICAL_CITIES = {"porto"}
+EXACT_ONLY_CANONICAL_CITIES = {"porto", "aime"}
 
 # Villes distinctes dont le premier mot coïncide avec un grand hub (vérifiées avant le découpage)
 DISTINCT_MULTIWORD_CITIES = {
     "milano marittima": "Milano Marittima",
     "frankfurt oder": "Frankfurt (Oder)",
     "frankfurt hahn": "Frankfurt-Hahn",
+    "paris charles de gaulle": "Paris Charles de Gaulle Airport",
+    "paris orly": "Paris Orly Airport",
+}
+
+# Alias canoniques d'aéroports pour unifier les conventions multi-opérateurs (ex. "Aéroport Lyon" -> "Lyon Saint-Exupéry Airport")
+AIRPORT_CANONICAL_ALIASES = {
+    "lyon airport": "Lyon Saint-Exupéry Airport",
+    "lyon saint exupery airport": "Lyon Saint-Exupéry Airport",
 }
 
 _SORTED_CANONICAL_PREFIXES = sorted(CITY_CANONICAL_PREFIXES.items(), key=lambda x: len(x[0]), reverse=True)
@@ -330,7 +344,14 @@ def _normalize_airport_name(stop_name: str) -> str:
     s = re.sub(r"\bAeroport\b", "Airport", s, flags=re.I)
     s = re.sub(r"\bAéroport\b", "Airport", s, flags=re.I)
     s = re.sub(r"\bEuroairport\b", "EuroAirport", s, flags=re.I)
+    # Inverse la tournure française/latine "Airport <Ville>" (ex. "Aéroport Marseille" -> "Marseille Airport")
+    m_lead = re.match(r"^Airport\s+(?:de\s+|du\s+|d')?(.+)$", s, flags=re.I)
+    if m_lead and not re.search(r"\bairport\b", m_lead.group(1), flags=re.I):
+        s = f"{m_lead.group(1).strip()} Airport"
     s = re.sub(r"\s+", " ", s).strip(" -–—,:")
+    norm_airport = normalize_search_text(s)
+    if norm_airport in AIRPORT_CANONICAL_ALIASES:
+        return AIRPORT_CANONICAL_ALIASES[norm_airport]
     return s or stop_name.strip()
 
 
@@ -429,7 +450,8 @@ def download_and_extract(source_key: str, source_cfg: dict) -> str | None:
     url = source_cfg.get("url")
     logger.info(f"Téléchargement de {source_key} ({url})...")
     try:
-        response = requests.get(url, timeout=180)
+        headers = {"User-Agent": "Liniabus-GTFS-Builder/1.0 (+https://www.liniabus.eu)"}
+        response = requests.get(url, timeout=180, headers=headers)
         response.raise_for_status()
         return safe_extract_zip(io.BytesIO(response.content), temp_dir)
     except Exception as e:
@@ -1856,7 +1878,7 @@ def build(sources: dict[str, dict], prev_snapshot_override: str | None = None, s
         headsign = clean_display_name(trip.get("trip_headsign", ""))
         first_city = city_stops_map[stop_id_list[0]]["stop_name"]
         last_city = city_stops_map[stop_id_list[-1]]["stop_name"]
-        if len(headsign) < 2:
+        if len(headsign) < 2 or not any(ch.isalpha() for ch in headsign):
             if first_city and last_city and first_city != last_city:
                 headsign = f"{first_city} - {last_city}"
             else:

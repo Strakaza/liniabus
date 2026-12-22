@@ -1499,8 +1499,10 @@ a:hover {
 
 .filter-pills {
     display: flex;
-    gap: 8px;
-    margin-bottom: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 0;
 }
 
 .landing-search-wrapper .lang-switcher-btn {
@@ -1531,17 +1533,179 @@ a:hover {
     transform: translateY(-50%) scale(1.1) !important;
 }
 
-.filter-pill {
-    padding: 5px 12px;
+.op-checkbox-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px 4px 7px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-sm);
     background: var(--bg-white);
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     font-family: var(--font-main);
     color: var(--text-secondary);
     cursor: pointer;
+    user-select: none;
+    transition: background-color var(--dur-ui) var(--ease-ui), border-color var(--dur-ui) var(--ease-ui), color var(--dur-ui) var(--ease-ui), opacity var(--dur-ui) var(--ease-ui);
+}
+
+.op-checkbox-pill:hover {
+    border-color: var(--linia-purple);
+    color: var(--text-primary);
+    background: var(--linia-purple-soft);
+}
+
+.op-checkbox-pill.is-checked {
+    border-color: rgba(65, 66, 131, 0.32);
+    background: var(--linia-purple-soft);
+    color: var(--text-primary);
+}
+
+.op-checkbox-pill.is-unavailable:not(.is-checked) {
+    opacity: 0.55;
+}
+
+.op-checkbox-pill.is-unavailable.is-checked {
+    opacity: 0.72;
+}
+
+.op-checkbox-pill.is-unavailable:hover {
+    opacity: 0.95;
+}
+
+.op-checkbox-input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    pointer-events: none;
+}
+
+.op-checkbox-box {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    border: 1.5px solid var(--border-strong);
+    background: var(--bg-white);
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition: background-color var(--dur-ui) var(--ease-ui), border-color var(--dur-ui) var(--ease-ui);
+}
+
+.op-checkbox-icon {
+    width: 11px;
+    height: 11px;
+    opacity: 0;
+    transform: scale(0.7);
+    transition: opacity var(--dur-ui) var(--ease-ui), transform var(--dur-ui) var(--ease-ui);
+}
+
+.op-checkbox-input:checked + .op-checkbox-box {
+    background: var(--linia-purple);
+    border-color: var(--linia-purple);
+}
+
+.op-checkbox-input:checked + .op-checkbox-box .op-checkbox-icon {
+    opacity: 1;
+    transform: scale(1);
+}
+
+.op-checkbox-input:focus-visible + .op-checkbox-box {
+    box-shadow: 0 0 0 3px var(--linia-purple-soft);
+    border-color: var(--linia-purple);
+}
+
+.filter-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-full);
+    background: var(--bg-white);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--font-main);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color var(--dur-ui) var(--ease-ui), border-color var(--dur-ui) var(--ease-ui), color var(--dur-ui) var(--ease-ui), opacity var(--dur-ui) var(--ease-ui);
+}
+
+.filter-dot,
+.op-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-block;
+    box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.14);
+}
+
+.op-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 2px 7px;
+    line-height: 1.35;
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+}
+
+.detail-op-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 12px;
+}
+
+.detail-op-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-white);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--font-main);
+    cursor: pointer;
     transition: background-color var(--dur-ui) var(--ease-ui), border-color var(--dur-ui) var(--ease-ui), color var(--dur-ui) var(--ease-ui);
+}
+
+.detail-op-btn:hover {
+    border-color: var(--linia-purple);
+    color: var(--linia-purple);
+    background: var(--linia-purple-soft);
+}
+
+.detail-op-btn.active {
+    background: var(--linia-purple);
+    border-color: var(--linia-purple);
+    color: #ffffff;
+}
+
+.detail-op-btn-dur {
+    opacity: 0.8;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.line-row-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
 }
 
 .filter-pill:hover {
@@ -3868,6 +4032,9 @@ footer p {
 
 .features-detail-booking {
     margin: 0 0 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
 }
 
 .features-detail-leg-foot {
@@ -5120,6 +5287,34 @@ footer p {
 [data-theme="dark"] .when-pill.active,
 [data-theme="dark"] .features-pill.active,
 [data-theme="dark"] .filter-pill.active {
+    color: #ffffff;
+}
+
+[data-theme="dark"] .op-checkbox-pill.is-checked {
+    border-color: rgba(154, 168, 255, 0.36);
+    color: var(--text-primary);
+}
+
+[data-theme="dark"] .op-checkbox-box {
+    background: var(--bg-light);
+    border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .op-checkbox-input:checked + .op-checkbox-box {
+    background: var(--linia-purple);
+    border-color: var(--linia-purple);
+}
+
+[data-theme="dark"] .filter-dot,
+[data-theme="dark"] .op-dot {
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.24);
+}
+
+[data-theme="dark"] .detail-op-btn:hover {
+    color: var(--linia-accent);
+}
+
+[data-theme="dark"] .detail-op-btn.active {
     color: #ffffff;
 }
 

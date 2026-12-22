@@ -1529,7 +1529,12 @@ def _render_page(
             "id": cfg["id"],
             "name": cfg["name"],
             "color": cfg["color"],
+            "dark_color": cfg.get("dark_color") or cfg["color"],
             "hover": cfg["hover"],
+            "badge_bg": cfg.get("badge_bg"),
+            "badge_text": cfg.get("badge_text"),
+            "badge_dark_bg": cfg.get("badge_dark_bg"),
+            "badge_dark_text": cfg.get("badge_dark_text"),
             "booking_url": (cfg.get("booking_urls") or {}).get(
                 current_lang, (cfg.get("booking_urls") or {}).get("default")
             ),
@@ -1540,7 +1545,12 @@ def _render_page(
         "id": DEFAULT_OPERATOR_STYLE["id"],
         "name": DEFAULT_OPERATOR_STYLE["name"],
         "color": DEFAULT_OPERATOR_STYLE["color"],
+        "dark_color": DEFAULT_OPERATOR_STYLE.get("dark_color") or DEFAULT_OPERATOR_STYLE["color"],
         "hover": DEFAULT_OPERATOR_STYLE["hover"],
+        "badge_bg": DEFAULT_OPERATOR_STYLE.get("badge_bg"),
+        "badge_text": DEFAULT_OPERATOR_STYLE.get("badge_text"),
+        "badge_dark_bg": DEFAULT_OPERATOR_STYLE.get("badge_dark_bg"),
+        "badge_dark_text": DEFAULT_OPERATOR_STYLE.get("badge_dark_text"),
         "booking_url": None,
     }
 
@@ -2307,18 +2317,42 @@ def _build_network_edges_from_trips(
     return edges
 
 
+def _sort_operator_ids(op_ids) -> list[str]:
+    return sorted(
+        set(op_ids),
+        key=lambda op: (
+            -(OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("priority", 0)),
+            OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("name", op),
+        ),
+    )
+
+
+def _parse_operators_query_param() -> list[str]:
+    raw = (request.args.get("operators") or request.args.get("operator") or "").strip().lower()
+    if not raw or raw == "all":
+        return []
+    valid = []
+    for part in raw.split(","):
+        op = part.strip()
+        if op and op != "all" and (op in OPERATORS or op == "other") and op not in valid:
+            valid.append(op)
+    return _sort_operator_ids(valid)
+
+
 def _compute_isochrone_for_stops(
     stop_ids: list[str],
     date_str: str | None = None,
     weekday: int | None = None,
     roundtrip: bool = False,
     weekend: bool | str = False,
+    operators: list[str] | None = None,
 ) -> tuple[dict | None, str | None]:
     """
     Calcule les destinations directes orientées depuis 1 à 4 villes de départ via la table pré-calculée direct_links.
-    Supporte le filtre à une date précise (bornée à la validité GTFS), le mode 'Ce week-end' (aller ven/sam + retour dim)
-    et le filtre 'Aller-retour direct possible'.
+    Supporte le filtre à une date précise (bornée à la validité GTFS), le mode 'Ce week-end' (aller ven/sam + retour dim),
+    le filtre 'Aller-retour direct possible' et le filtre multi-opérateurs.
     """
+    op_filter = set(operators) if operators else None
     idx = _load_stop_index()
     stops_by_id = idx["stops_by_id"]
 
@@ -2370,16 +2404,29 @@ def _compute_isochrone_for_stops(
     ph = ",".join("?" for _ in clean_ids)
 
     dest_map: dict[str, dict] = {}
+    available_ops_set: set[str] = set()
 
     with closing(get_db()) as conn:
-        # En mode week-end, charge les bitsets de retour (dest -> origin) pour vérifier le retour réel le dimanche
-        return_blobs: dict[tuple[str, str], list[bytes]] = {}
-        if weekend and wk_ret_off is not None and idx.get("has_direct_links"):
-            for rrow in conn.execute(
-                f"SELECT origin_stop_id, dest_stop_id, active_dates_blob FROM direct_links WHERE dest_stop_id IN ({ph})",
-                clean_ids,
-            ):
-                return_blobs.setdefault((rrow["origin_stop_id"], rrow["dest_stop_id"]), []).append(rrow["active_dates_blob"])
+        # En mode week-end ou filtre opérateur + aller-retour, charge les retours (dest -> origin)
+        return_blobs_any: dict[tuple[str, str], list[bytes]] = {}
+        return_blobs_by_op: dict[tuple[str, str, str], bytes] = {}
+        op_return_pairs: set[tuple[str, str]] = set()
+        if idx.get("has_direct_links"):
+            if weekend and wk_ret_off is not None:
+                for rrow in conn.execute(
+                    f"SELECT origin_stop_id, dest_stop_id, operator_id, active_dates_blob FROM direct_links WHERE dest_stop_id IN ({ph})",
+                    clean_ids,
+                ):
+                    r_op = rrow["operator_id"] or "other"
+                    return_blobs_any.setdefault((rrow["origin_stop_id"], rrow["dest_stop_id"]), []).append(rrow["active_dates_blob"])
+                    return_blobs_by_op[(rrow["origin_stop_id"], rrow["dest_stop_id"], r_op)] = rrow["active_dates_blob"]
+            elif roundtrip and op_filter:
+                op_ph = ",".join("?" for _ in op_filter)
+                for rrow in conn.execute(
+                    f"SELECT origin_stop_id, dest_stop_id FROM direct_links WHERE dest_stop_id IN ({ph}) AND operator_id IN ({op_ph})",
+                    [*clean_ids, *sorted(op_filter)],
+                ):
+                    op_return_pairs.add((rrow["origin_stop_id"], rrow["dest_stop_id"]))
 
         if idx.get("has_direct_links"):
             rows = conn.execute(
@@ -2406,6 +2453,7 @@ def _compute_isochrone_for_stops(
                 if not d_meta:
                     continue
 
+                op = row["operator_id"] or "other"
                 if roundtrip and not row["has_return"]:
                     continue
 
@@ -2413,7 +2461,7 @@ def _compute_isochrone_for_stops(
                 if weekend and wk_dep_off is not None and wk_ret_off is not None:
                     if not _blob_has_offset(blob, wk_dep_off):
                         continue
-                    ret_list = return_blobs.get((d_id, o_id))
+                    ret_list = return_blobs_any.get((d_id, o_id))
                     if not ret_list or not any(_blob_has_offset(rb, wk_ret_off) for rb in ret_list):
                         continue
                 elif date_off is not None:
@@ -2423,14 +2471,33 @@ def _compute_isochrone_for_stops(
                     if (int(row["days_mask"]) & (1 << weekday)) == 0:
                         continue
 
+                available_ops_set.add(op)
+
+                if op_filter and op not in op_filter:
+                    continue
+                if op_filter and weekend and wk_ret_off is not None:
+                    has_op_ret = any(
+                        (rb := return_blobs_by_op.get((d_id, o_id, fop))) is not None
+                        and _blob_has_offset(rb, wk_ret_off)
+                        for fop in op_filter
+                    )
+                    if not has_op_ret:
+                        continue
+                elif op_filter and roundtrip and (d_id, o_id) not in op_return_pairs:
+                    continue
+
                 dur = row["min_duration_min"]
                 dur_sort = dur if dur is not None else 999999
-                op = row["operator_id"] or "other"
                 o_name = origins_by_id[o_id]["stop_name"]
+                row_has_return = bool(
+                    (d_id, o_id) in op_return_pairs
+                    if (op_filter and roundtrip and not weekend)
+                    else row["has_return"]
+                )
 
                 entry = dest_map.get(d_id)
                 if entry is None:
-                    dest_map[d_id] = {
+                    entry = {
                         "stop_id": d_id,
                         "stop_name": d_meta["stop_name"],
                         "stop_lat": d_meta["stop_lat"],
@@ -2442,42 +2509,25 @@ def _compute_isochrone_for_stops(
                         "valid_from": row["valid_from"],
                         "valid_to": row["valid_to"],
                         "is_seasonal": bool(row["is_seasonal"]),
-                        "avg_daily_departures": float(row["avg_daily_departures"]),
-                        "departures_per_week": float(row["departures_per_week"]),
-                        "first_departure_min": row["first_departure_min"],
-                        "last_departure_min": row["last_departure_min"],
-                        "has_return": bool(row["has_return"]),
+                        "has_return": row_has_return,
                         "operators_set": {op},
                         "sample_trip_id": row["sample_trip_id"],
                         "best_origin_id": o_id,
                         "best_origin_name": o_name,
                         "_best_dur": dur_sort,
+                        "_origin_stats": {},
+                        "_by_operator": {},
                     }
+                    dest_map[d_id] = entry
                 else:
                     entry["operators_set"].add(op)
                     entry["days_mask"] |= int(row["days_mask"])
-                    entry["has_return"] = entry["has_return"] or bool(row["has_return"])
+                    entry["has_return"] = entry["has_return"] or row_has_return
                     entry["is_seasonal"] = entry["is_seasonal"] and bool(row["is_seasonal"])
                     if row["valid_from"] and (not entry["valid_from"] or row["valid_from"] < entry["valid_from"]):
                         entry["valid_from"] = row["valid_from"]
                     if row["valid_to"] and (not entry["valid_to"] or row["valid_to"] > entry["valid_to"]):
                         entry["valid_to"] = row["valid_to"]
-                    # Garde les stats de la meilleure origine (la plus rapide) ou cumule si même origine multi-opérateur
-                    if o_id == entry["best_origin_id"]:
-                        entry["avg_daily_departures"] = round(entry["avg_daily_departures"] + float(row["avg_daily_departures"]), 1)
-                        entry["departures_per_week"] = round(entry["departures_per_week"] + float(row["departures_per_week"]), 1)
-                        if row["first_departure_min"] is not None:
-                            entry["first_departure_min"] = (
-                                row["first_departure_min"]
-                                if entry["first_departure_min"] is None
-                                else min(entry["first_departure_min"], row["first_departure_min"])
-                            )
-                        if row["last_departure_min"] is not None:
-                            entry["last_departure_min"] = (
-                                row["last_departure_min"]
-                                if entry["last_departure_min"] is None
-                                else max(entry["last_departure_min"], row["last_departure_min"])
-                            )
                     if dur_sort < entry["_best_dur"]:
                         entry["_best_dur"] = dur_sort
                         entry["duration_min"] = dur
@@ -2485,10 +2535,72 @@ def _compute_isochrone_for_stops(
                         entry["sample_trip_id"] = row["sample_trip_id"]
                         entry["best_origin_id"] = o_id
                         entry["best_origin_name"] = o_name
-                        entry["avg_daily_departures"] = float(row["avg_daily_departures"])
-                        entry["departures_per_week"] = float(row["departures_per_week"])
-                        entry["first_departure_min"] = row["first_departure_min"]
-                        entry["last_departure_min"] = row["last_departure_min"]
+
+                # Cumule les fréquences et plages horaires par origine (multi-opérateurs depuis la même ville)
+                ostat = entry["_origin_stats"].get(o_id)
+                if ostat is None:
+                    entry["_origin_stats"][o_id] = {
+                        "avg_daily_departures": float(row["avg_daily_departures"]),
+                        "departures_per_week": float(row["departures_per_week"]),
+                        "first_departure_min": row["first_departure_min"],
+                        "last_departure_min": row["last_departure_min"],
+                    }
+                else:
+                    ostat["avg_daily_departures"] = round(ostat["avg_daily_departures"] + float(row["avg_daily_departures"]), 1)
+                    ostat["departures_per_week"] = round(ostat["departures_per_week"] + float(row["departures_per_week"]), 1)
+                    if row["first_departure_min"] is not None:
+                        ostat["first_departure_min"] = (
+                            row["first_departure_min"]
+                            if ostat["first_departure_min"] is None
+                            else min(ostat["first_departure_min"], row["first_departure_min"])
+                        )
+                    if row["last_departure_min"] is not None:
+                        ostat["last_departure_min"] = (
+                            row["last_departure_min"]
+                            if ostat["last_departure_min"] is None
+                            else max(ostat["last_departure_min"], row["last_departure_min"])
+                        )
+
+                # Détail dédié par opérateur (permet de basculer entre opérateurs sur un même lien direct)
+                op_entry = entry["_by_operator"].get(op)
+                if op_entry is None:
+                    entry["_by_operator"][op] = {
+                        "operator": op,
+                        "duration_min": dur,
+                        "distance_km": row["distance_km"],
+                        "days_mask": int(row["days_mask"]),
+                        "valid_from": row["valid_from"],
+                        "valid_to": row["valid_to"],
+                        "is_seasonal": bool(row["is_seasonal"]),
+                        "avg_daily_departures": float(row["avg_daily_departures"]),
+                        "departures_per_week": float(row["departures_per_week"]),
+                        "first_departure_min": row["first_departure_min"],
+                        "last_departure_min": row["last_departure_min"],
+                        "has_return": row_has_return,
+                        "sample_trip_id": row["sample_trip_id"],
+                        "best_origin_id": o_id,
+                        "best_origin_name": o_name,
+                        "_best_dur": dur_sort,
+                    }
+                else:
+                    op_entry["days_mask"] |= int(row["days_mask"])
+                    op_entry["has_return"] = op_entry["has_return"] or row_has_return
+                    op_entry["is_seasonal"] = op_entry["is_seasonal"] and bool(row["is_seasonal"])
+                    if row["valid_from"] and (not op_entry["valid_from"] or row["valid_from"] < op_entry["valid_from"]):
+                        op_entry["valid_from"] = row["valid_from"]
+                    if row["valid_to"] and (not op_entry["valid_to"] or row["valid_to"] > op_entry["valid_to"]):
+                        op_entry["valid_to"] = row["valid_to"]
+                    if dur_sort < op_entry["_best_dur"]:
+                        op_entry["_best_dur"] = dur_sort
+                        op_entry["duration_min"] = dur
+                        op_entry["distance_km"] = row["distance_km"]
+                        op_entry["avg_daily_departures"] = float(row["avg_daily_departures"])
+                        op_entry["departures_per_week"] = float(row["departures_per_week"])
+                        op_entry["first_departure_min"] = row["first_departure_min"]
+                        op_entry["last_departure_min"] = row["last_departure_min"]
+                        op_entry["sample_trip_id"] = row["sample_trip_id"]
+                        op_entry["best_origin_id"] = o_id
+                        op_entry["best_origin_name"] = o_name
 
         edges = _build_network_edges_from_trips(
             conn, stops_by_id, origins_by_id, dest_map, edge_shapes=idx.get("edge_shapes")
@@ -2496,6 +2608,13 @@ def _compute_isochrone_for_stops(
 
     destinations = []
     for entry in dest_map.values():
+        best_stats = entry["_origin_stats"].get(entry["best_origin_id"], {})
+        ordered_ops = _sort_operator_ids(entry["operators_set"]) or ["other"]
+        by_op_public = {}
+        for op_key in ordered_ops:
+            op_val = entry["_by_operator"].get(op_key)
+            if op_val:
+                by_op_public[op_key] = {k: v for k, v in op_val.items() if not k.startswith("_")}
         destinations.append({
             "stop_id": entry["stop_id"],
             "stop_name": entry["stop_name"],
@@ -2508,12 +2627,13 @@ def _compute_isochrone_for_stops(
             "valid_from": entry["valid_from"],
             "valid_to": entry["valid_to"],
             "is_seasonal": entry["is_seasonal"],
-            "avg_daily_departures": entry["avg_daily_departures"],
-            "departures_per_week": entry["departures_per_week"],
-            "first_departure_min": entry["first_departure_min"],
-            "last_departure_min": entry["last_departure_min"],
+            "avg_daily_departures": best_stats.get("avg_daily_departures", 0.0),
+            "departures_per_week": best_stats.get("departures_per_week", 0.0),
+            "first_departure_min": best_stats.get("first_departure_min"),
+            "last_departure_min": best_stats.get("last_departure_min"),
             "has_return": entry["has_return"],
-            "operators": sorted(entry["operators_set"]) or ["other"],
+            "operators": ordered_ops,
+            "by_operator": by_op_public,
             "sample_trip_id": entry["sample_trip_id"],
             "best_origin_id": entry["best_origin_id"],
             "best_origin_name": entry["best_origin_name"],
@@ -2525,6 +2645,7 @@ def _compute_isochrone_for_stops(
         "origins": origins,
         "feed_min_date": idx.get("feed_min_date"),
         "feed_max_date": idx.get("feed_max_date"),
+        "available_operators": _sort_operator_ids(available_ops_set),
         "active_filters": {
             "date": date_str if not is_weekend_active else None,
             "weekday": weekday,
@@ -2532,6 +2653,8 @@ def _compute_isochrone_for_stops(
             "weekend": is_weekend_active,
             "weekend_depart": wk_dep_str,
             "weekend_return": wk_ret_str,
+            "operators": _sort_operator_ids(op_filter) if op_filter else [],
+            "operator": next(iter(op_filter)) if (op_filter and len(op_filter) == 1) else None,
         },
         "destinations": destinations,
         "edges": edges,
@@ -2543,7 +2666,7 @@ def _compute_isochrone_for_stop(stop_id: str) -> dict | None:
     return res
 
 
-def _parse_iso_query_args() -> tuple[str | None, int | None, bool, bool | str]:
+def _parse_iso_query_args() -> tuple[str | None, int | None, bool, bool | str, list[str]]:
     date_str = (request.args.get("date") or "").strip() or None
     raw_wd = (request.args.get("weekday") or "").strip()
     weekday = int(raw_wd) if raw_wd.isdigit() and 0 <= int(raw_wd) <= 6 else None
@@ -2555,7 +2678,8 @@ def _parse_iso_query_args() -> tuple[str | None, int | None, bool, bool | str]:
         weekend = raw_wk
     else:
         weekend = False
-    return date_str, weekday, roundtrip, weekend
+    operators = _parse_operators_query_param()
+    return date_str, weekday, roundtrip, weekend, operators
 
 
 @app.route("/api/features/isochrone", methods=["GET"])
@@ -2566,9 +2690,14 @@ def api_features_isochrone_multi():
     if not stop_ids:
         return jsonify({"error": "Au moins une ville de départ est requise."}), 400
     try:
-        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        date_str, weekday, roundtrip, weekend, operators = _parse_iso_query_args()
         result, err = _compute_isochrone_for_stops(
-            stop_ids, date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+            stop_ids,
+            date_str=date_str,
+            weekday=weekday,
+            roundtrip=roundtrip,
+            weekend=weekend,
+            operators=operators,
         )
         if err:
             status = 404 if err == "Arrêt introuvable." else 400
@@ -2583,9 +2712,14 @@ def api_features_isochrone_multi():
 @cache.cached(timeout=3600, query_string=True)
 def api_features_isochrone(stop_id: str):
     try:
-        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        date_str, weekday, roundtrip, weekend, operators = _parse_iso_query_args()
         result, err = _compute_isochrone_for_stops(
-            [stop_id], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+            [stop_id],
+            date_str=date_str,
+            weekday=weekday,
+            roundtrip=roundtrip,
+            weekend=weekend,
+            operators=operators,
         )
         if err:
             status = 404 if err == "Arrêt introuvable." else 400
@@ -2604,12 +2738,22 @@ def api_features_meeting_point():
     if not stop_a or not stop_b or stop_a == stop_b:
         return jsonify({"error": "Deux villes distinctes sont requises."}), 400
     try:
-        date_str, weekday, roundtrip, weekend = _parse_iso_query_args()
+        date_str, weekday, roundtrip, weekend, operators = _parse_iso_query_args()
         iso_a, err_a = _compute_isochrone_for_stops(
-            [stop_a], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+            [stop_a],
+            date_str=date_str,
+            weekday=weekday,
+            roundtrip=roundtrip,
+            weekend=weekend,
+            operators=operators,
         )
         iso_b, err_b = _compute_isochrone_for_stops(
-            [stop_b], date_str=date_str, weekday=weekday, roundtrip=roundtrip, weekend=weekend
+            [stop_b],
+            date_str=date_str,
+            weekday=weekday,
+            roundtrip=roundtrip,
+            weekend=weekend,
+            operators=operators,
         )
         if err_a or err_b or iso_a is None or iso_b is None:
             err = err_a or err_b or "Ville introuvable."
@@ -2684,11 +2828,16 @@ def api_features_meeting_point():
                 conn, stops_by_id, {stop_b: iso_b["origin"]}, dest_entries_b, edge_shapes=edge_shapes
             ) if dest_entries_b else []
 
+        meeting_avail_ops = _sort_operator_ids(
+            (iso_a.get("available_operators") or []) + (iso_b.get("available_operators") or [])
+        )
+
         return jsonify({
             "origin_a": iso_a["origin"],
             "origin_b": iso_b["origin"],
             "feed_min_date": iso_a.get("feed_min_date"),
             "feed_max_date": iso_a.get("feed_max_date"),
+            "available_operators": meeting_avail_ops,
             "direct_ab": {
                 "duration_min": direct_ab["duration_min"],
                 "days_mask": direct_ab["days_mask"],
@@ -2703,7 +2852,7 @@ def api_features_meeting_point():
         return jsonify({"error": "Erreur interne."}), 500
 
 
-def _query_line_changes(stop_ids: list[str]) -> dict:
+def _query_line_changes(stop_ids: list[str], operators: list[str] | None = None) -> dict:
     idx = _load_stop_index()
     clean_ids = [s for s in stop_ids if s in idx["stops_by_id"]][:4]
     out = {
@@ -2717,16 +2866,22 @@ def _query_line_changes(stop_ids: list[str]) -> dict:
         return out
 
     ph = ",".join("?" for _ in clean_ids)
+    params: list[str] = list(clean_ids)
+    op_clause = ""
+    if operators:
+        op_ph = ",".join("?" for _ in operators)
+        op_clause = f" AND operator_id IN ({op_ph})"
+        params.extend(operators)
     seen: dict[str, set[tuple[str, str]]] = {"new": set(), "seasonal": set(), "removed": set()}
     with closing(get_db()) as conn:
         rows = conn.execute(
             f"""
             SELECT origin_stop_id, dest_stop_id, dest_name, operator_id, change_type, valid_from, valid_to, detected_at
             FROM line_changes
-            WHERE origin_stop_id IN ({ph})
+            WHERE origin_stop_id IN ({ph}){op_clause}
             ORDER BY valid_from ASC, dest_name ASC
             """,
-            clean_ids,
+            params,
         ).fetchall()
 
     for r in rows:
@@ -2758,8 +2913,9 @@ def api_line_changes_multi():
     stop_ids = [s.strip() for s in raw_ids.split(",") if s.strip()][:4]
     if not stop_ids:
         return jsonify({"error": "Au moins une ville est requise."}), 400
+    operators = _parse_operators_query_param()
     try:
-        return jsonify(_query_line_changes(stop_ids))
+        return jsonify(_query_line_changes(stop_ids, operators=operators))
     except Exception as e:
         app.logger.error(f"Erreur API line_changes : {e}")
         return jsonify({"error": "Erreur interne."}), 500

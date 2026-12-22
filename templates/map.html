@@ -253,8 +253,12 @@
                         </button>
                     </div>
 
-                    <div class="features-filter-group" id="operatorFilterGroup" style="display:none;">
-                        <div class="filter-pills" id="operatorFilterPills"></div>
+                    <div class="features-filter-group features-filter-divider" id="operatorFilterGroup" style="display:none;">
+                        <div class="features-filter-row-head">
+                            <span class="features-filter-label">{{ t('filter_operators_label') }}</span>
+                            <span class="features-filter-value" id="operatorReadout">{{ t('filter_all_operators') }}</span>
+                        </div>
+                        <div class="filter-pills" id="operatorFilterPills" role="group" aria-label="{{ t('filter_operators_label') }}"></div>
                     </div>
                 </div>
 
@@ -402,7 +406,7 @@
     </script>
     {% endif %}
 
-    <script src="{{ url_for('static', filename='map.js') }}?v=41" defer></script>
+    <script src="{{ url_for('static', filename='map.js') }}?v=46" defer></script>
 </body>
 
 </html>
