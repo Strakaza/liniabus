@@ -109,7 +109,6 @@
                 <div class="data-map-header">
                     <div class="data-map-heading">
                         <h2>{{ t('data_map_title') }}</h2>
-                        <span class="data-map-badge" id="dataMapRegionsCount">{{ fmt_num(s.regions_count) }} / 361 {{ t('data_map_regions_unit') }}</span>
                     </div>
                     <div class="data-map-layer-toggles">
                         <button type="button" class="data-map-chip active" id="dataMapToggleRegions" aria-pressed="true">{{ t('data_map_toggle_regions') }}</button>
@@ -122,8 +121,7 @@
                     <button type="button" class="data-map-op-btn active" data-map-op="all" aria-pressed="true">{{ t('data_map_all_ops') }}</button>
                     {% for op in network_stats.operators_breakdown %}
                     <button type="button" class="data-map-op-btn" data-map-op="{{ op.id }}" aria-pressed="false"
-                            style="--pill-bg: {{ op.badge_bg }}; --pill-fg: {{ op.badge_text }}; --pill-dark-bg: {{ op.badge_dark_bg }}; --pill-dark-fg: {{ op.badge_dark_text }}; --op-dot: {{ op.color }};">
-                        <span class="data-map-op-dot" aria-hidden="true"></span>
+                            style="--pill-bg: {{ op.badge_bg }}; --pill-fg: {{ op.badge_text }}; --pill-dark-bg: {{ op.badge_dark_bg }}; --pill-dark-fg: {{ op.badge_dark_text }};">
                         <span>{{ op.name }}</span>
                     </button>
                     {% endfor %}
@@ -492,7 +490,7 @@
 
     <script crossorigin="" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
         src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="{{ url_for('static', filename='data-map.js') }}?v=1" defer></script>
+    <script src="{{ url_for('static', filename='data-map.js') }}?v=2" defer></script>
     <script>
         (function () {
             document.querySelectorAll('[data-switch-group]').forEach(function (btn) {

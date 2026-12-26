@@ -6117,16 +6117,6 @@ a.data-record-card:hover {
     letter-spacing: -0.01em;
 }
 
-.data-map-badge {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--linia-purple);
-    background: var(--linia-purple-soft);
-    padding: 3px 9px;
-    border-radius: 999px;
-    font-variant-numeric: tabular-nums;
-}
-
 .data-map-layer-toggles {
     display: inline-flex;
     align-items: center;
@@ -6200,14 +6190,6 @@ a.data-record-card:hover {
 .data-map-op-btn[data-map-op="all"].active {
     background: var(--linia-purple);
     color: #ffffff;
-}
-
-.data-map-op-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--op-dot, var(--linia-purple));
-    flex-shrink: 0;
 }
 
 .data-map-frame {
@@ -6305,11 +6287,6 @@ a.data-record-card:hover {
 
 .data-map-open-link {
     font-size: 13px;
-}
-
-[data-theme="dark"] .data-map-badge {
-    background: rgba(142, 135, 227, 0.16);
-    color: #c4b5fd;
 }
 
 [data-theme="dark"] .data-map-chip,

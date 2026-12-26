@@ -5,7 +5,6 @@
     if (!container || typeof L === 'undefined') return;
 
     var mapBaseUrl = container.getAttribute('data-map-url') || '/carte';
-    var regionsBadgeEl = document.getElementById('dataMapRegionsCount');
     var loadingEl = document.getElementById('dataMapLoading');
     var toggleRegionsBtn = document.getElementById('dataMapToggleRegions');
     var toggleLinesBtn = document.getElementById('dataMapToggleLines');
@@ -140,28 +139,12 @@
         };
     }
 
-    function updateRegionsBadge() {
-        if (!regionsBadgeEl || !state.overview) return;
-        var served = 0;
-        var regs = state.overview.regions || {};
-        Object.keys(regs).forEach(function (rid) {
-            var info = regs[rid];
-            if (state.selectedOp === 'all') {
-                if (info.c > 0) served++;
-            } else if (info.o && info.o[state.selectedOp] > 0) {
-                served++;
-            }
-        });
-        regionsBadgeEl.textContent = served + ' / ' + state.totalRegionsInGeojson + ' ' + t('data_map_regions_unit', 'régions');
-    }
-
     function renderRegions() {
         if (!state.geojson) return;
         if (state.regionsLayer) {
             map.removeLayer(state.regionsLayer);
             state.regionsLayer = null;
         }
-        updateRegionsBadge();
         if (!state.showRegions) return;
 
         state.regionsLayer = L.geoJSON(state.geojson, {
