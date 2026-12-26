@@ -8,18 +8,19 @@ The goal is to maintain a lightweight, SEO-optimized, multilingual (31 languages
 
 ## Tech Stack & Architecture
 - **Backend:** Python 3.11+, Flask 3.1, Flask-Caching, Flask-Talisman, Flask-Limiter, SQLite3 (read-only `immutable=1`), `zoneinfo` + `tzdata`.
-- **Frontend:** HTML5, CSS3 (light + dark Indigo Nocturne theme, mobile 3-snap draggable bottom sheet), Vanilla JS (`utils.js`, `i18n.js`, `map.js`), Leaflet 1.9.
+- **Frontend:** HTML5, CSS3 (light + dark Indigo Nocturne theme, mobile 3-snap draggable bottom sheet), Vanilla JS (`utils.js`, `i18n.js`, `map.js`, `data-map.js`), Leaflet 1.9.
+- **Covered Operators (7 GTFS networks):** FlixBus (Europe + Turkey), Sindbad (Poland / Europe / Ukraine, hub-transfer notice, excluded from Meeting Point), RegioJet (Czech Republic & international via CIS JŘ / JrUtil), Vy bus4you (Scandinavia via Trafiklab / Mobility Database, CC0), Lux Express & Ecolines (Baltics / Poland / Germany via Pieturas), and PACO (France via data.gouv.fr).
 - **Data Pipeline:** Pure-Python streaming ETL (`build_gtfs.py`) with 100% bus filtering (`route_type` bus/coach), IANA `stop_timezone` local-time + DST conversion, 50 km geo-clustered city aggregation with deterministic IDs (`CITY_<slug>`), directed `direct_links` aggregation, snapshot diffing (`line_changes`), and Douglas-Peucker shape simplification into `output_gtfs/unified/gtfs.sqlite` and standard `static/downloads/gtfs_unifie.zip`.
-- **Server/Deployment:** Gunicorn in Docker on Koyeb, hosted at `https://www.liniabus.eu`, with monthly GitHub Actions redeploy (`.github/workflows/update_gtfs.yml`).
+- **Server/Deployment:** Gunicorn in Docker on Koyeb, hosted at `https://www.liniabus.eu`, with automatic GitHub Actions Koyeb redeploy on push to `main` and weekly Monday cron (`.github/workflows/update_gtfs.yml`).
 - **Localization (i18n):** SSR architecture driven by `translations.json` for 31 languages.
 
 ## Key Files & Directories
-- `app.py`: Flask core (SSR routing, multilingual SEO, in-memory search/region/hub index, `/api/*` endpoints, `/sitemap.xml`, `/llms.txt`).
+- `app.py`: Flask core (SSR routing, multilingual SEO, in-memory search/region/hub index, `/data` network analytics & overview map, `/api/*` endpoints including `/api/network_stats` and `/api/network_overview_map`, `/sitemap.xml`, `/llms.txt`).
 - `build_gtfs.py`: Pure-Python multi-operator GTFS ETL script.
 - `config_data.py`: Single source of truth for `OPERATORS`, `GTFS_SOURCES`, `TOP_HUBS`, `URL_SLUGS`, `SEARCH_SYNONYMS`, `SEO_CONFIG`, `SUPPORTED_LANGS`, and `LANDING_BG_CITIES`.
 - `translations.json`: Single source of truth for all UI and dynamic SEO strings across 31 languages.
-- `templates/`: Jinja2 HTML templates (`seo_head.html`, `hreflang.html`, `landing.html`, `map.html`, `about.html`, `legal.html`, `404.html`).
-- `static/`: Frontend scripts (`utils.js`, `i18n.js`, `map.js`), CSS (`style.css`), European regions GeoJSON (`europe_regions.geojson`, 361 regions covering 100% of stops), PWA `manifest.json`, `robots.txt`, and optimized media assets.
+- `templates/`: Jinja2 HTML templates (`seo_head.html`, `hreflang.html`, `landing.html`, `map.html`, `about.html`, `data.html`, `legal.html`, `404.html`).
+- `static/`: Frontend scripts (`utils.js`, `i18n.js`, `map.js`, `data-map.js`), CSS (`style.css`), European regions GeoJSON (`europe_regions.geojson`, 361 regions covering 100% of stops), PWA `manifest.json`, `robots.txt`, and optimized media assets.
 
 ## Adding a New GTFS Operator
 1. Add an entry in `OPERATORS` inside `config_data.py` (`id`, `name`, `color`, `hover`, `priority`, `prefixes`, `booking_urls`).

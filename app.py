@@ -900,11 +900,60 @@ def get_structured_data(page_key: str, lang: str, current_url: str) -> str | Non
                     "name": translate_text(lang, "faq_update_q"),
                     "acceptedAnswer": {"@type": "Answer", "text": translate_text(lang, "faq_update_a")},
                 },
+                {
+                    "@type": "Question",
+                    "name": translate_text(lang, "faq_data_q"),
+                    "acceptedAnswer": {"@type": "Answer", "text": translate_text(lang, "faq_data_a")},
+                },
             ],
         })
-    if page_key in {"home", "map", "about", "legal"}:
+    if page_key == "data":
+        idx_meta = _load_stop_index()
+        ds_obj: dict = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": f"{translate_text(lang, 'data_page_title')} — Liniabus",
+            "description": translate_text(lang, "data_page_lead"),
+            "url": current_url,
+            "isAccessibleForFree": True,
+            "inLanguage": lang,
+            "creator": {"@type": "Organization", "name": "Liniabus", "url": BASE_URL + "/"},
+            "spatialCoverage": {"@type": "Place", "name": "Europe"},
+            "distribution": [
+                {
+                    "@type": "DataDownload",
+                    "encodingFormat": "application/zip",
+                    "contentUrl": f"{BASE_URL}/download/gtfs_unifie",
+                },
+                {
+                    "@type": "DataDownload",
+                    "encodingFormat": "application/json",
+                    "contentUrl": f"{BASE_URL}/api/network_stats",
+                },
+            ],
+        }
+        if idx_meta.get("feed_min_date") and idx_meta.get("feed_max_date"):
+            ds_obj["temporalCoverage"] = f"{idx_meta['feed_min_date']}/{idx_meta['feed_max_date']}"
+        if idx_meta.get("built_at"):
+            ds_obj["dateModified"] = idx_meta["built_at"]
+        data.append(ds_obj)
+    if page_key in {"home", "map", "about", "data", "legal"}:
         items = [{"@type": "ListItem", "position": 1, "name": "Liniabus", "item": BASE_URL + "/"}]
-        if page_key != "home":
+        if page_key == "data":
+            about_url = build_lang_urls("about").get(lang, BASE_URL + "/a-propos")
+            items.append({
+                "@type": "ListItem",
+                "position": 2,
+                "name": translate_text(lang, "nav_info"),
+                "item": about_url,
+            })
+            items.append({
+                "@type": "ListItem",
+                "position": 3,
+                "name": "Data",
+                "item": current_url,
+            })
+        elif page_key != "home":
             name_map = {"map": "Map", "about": "About", "legal": "Legal"}
             items.append({
                 "@type": "ListItem",
