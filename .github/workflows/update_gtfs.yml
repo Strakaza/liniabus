@@ -21,6 +21,12 @@ jobs:
         uses: koyeb-community/koyeb-actions@v2
         with:
           api_token: "${{ secrets.KOYEB_API_TOKEN }}"
+          github_token: "${{ secrets.GITHUB_TOKEN }}"
 
-      - name: Déclencher le redéploiement sur Koyeb
+      - name: Déployer le nouveau commit sur Koyeb
+        if: github.event_name == 'push'
+        run: koyeb services update "${{ vars.KOYEB_SERVICE || 'liniabus/liniabus' }}" --git-branch main --git-sha "${{ github.sha }}"
+
+      - name: Reconstruire les données GTFS sur Koyeb
+        if: github.event_name != 'push'
         run: koyeb services redeploy "${{ vars.KOYEB_SERVICE || 'liniabus/liniabus' }}"
