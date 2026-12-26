@@ -773,10 +773,15 @@ document.addEventListener('DOMContentLoaded', function () {
         populateWeekendSelect();
     }
 
+    function isOperatorExcludedInCurrentMode(opId) {
+        if (!opId || currentMode !== 'meeting') return false;
+        return Boolean(getOperatorInfo(opId).exclude_from_meeting_point);
+    }
+
     function getSelectedOperatorsParam() {
-        const ordered = availableOperators.filter(op => selectedOperators.has(op));
+        const ordered = availableOperators.filter(op => selectedOperators.has(op) && !isOperatorExcludedInCurrentMode(op));
         selectedOperators.forEach(op => {
-            if (!ordered.includes(op)) ordered.push(op);
+            if (!ordered.includes(op) && !isOperatorExcludedInCurrentMode(op)) ordered.push(op);
         });
         return ordered.join(',');
     }
@@ -792,7 +797,8 @@ document.addEventListener('DOMContentLoaded', function () {
             qs.set('roundtrip', '1');
         }
         if (selectedOperators.size > 0) {
-            qs.set('operators', getSelectedOperatorsParam());
+            const opParam = getSelectedOperatorsParam();
+            if (opParam) qs.set('operators', opParam);
         }
         return qs;
     }
@@ -838,7 +844,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!operatorFilterGroup || !operatorFilterPills) return;
         const opsOrdered = [];
         const addOp = (op) => {
-            if (op && !opsOrdered.includes(op)) opsOrdered.push(op);
+            if (op && !isOperatorExcludedInCurrentMode(op) && !opsOrdered.includes(op)) opsOrdered.push(op);
         };
         globalActiveOperators.forEach(addOp);
         isoAvailableOperators.forEach(addOp);
@@ -1203,8 +1209,8 @@ document.addEventListener('DOMContentLoaded', function () {
             if (stat.bestItem) {
                 const extra = stat.count > 1 ? `, +${stat.count - 1}` : '';
                 tipHtml += ` · ${escapeHTML(formatDuration(stat.minTime))} (${escapeHTML(stat.bestItem.stop_name)}${extra})`;
-            } else if (getPrimaryOrigin()) {
-                tipHtml += ` · ${escapeHTML(getPrimaryOrigin().stop_name)}`;
+            } else if (stat.originName || getPrimaryOrigin()) {
+                tipHtml += ` · ${escapeHTML(stat.originName || getPrimaryOrigin().stop_name)}`;
             }
             layer.bindTooltip(tipHtml, { sticky: true, direction: 'top', offset: [0, -8] }).openTooltip(e.latlng);
         });
@@ -1853,6 +1859,8 @@ document.addEventListener('DOMContentLoaded', function () {
                 syncFilterControlsUI();
                 refreshView(true);
             } else {
+                renderOperatorFilterPills();
+                syncFilterControlsUI();
                 unifiedToolbar.style.display = 'none';
                 if (mapLegendWrap) mapLegendWrap.style.display = 'none';
                 resultsBody.innerHTML = `<div class="panel-empty-state"><p>${escapeHTML(i18n.t('features_empty_meeting'))}</p></div>`;
@@ -2379,10 +2387,19 @@ document.addEventListener('DOMContentLoaded', function () {
             resultsCountEl.textContent = i18n.t('features_dest_count', { count: filteredDests.length });
             updateLegend(filteredDests, d => d.duration_min);
 
-            if (!localFilterText && selectedOperators.size === 0) {
+            if (!localFilterText && (selectedOperators.size === 0 || filteredDests.length > 0)) {
+                const activeOriginIds = new Set(
+                    filteredDests.map(d => d.best_origin_id).filter(Boolean)
+                );
                 isoOrigins.forEach(orig => {
-                    if (orig.region_id) {
-                        activeRegionStats.set(orig.region_id, { minTime: 0, bestItem: null, count: 0 });
+                    if (!orig.region_id) return;
+                    if (selectedOperators.size === 0 || isoOrigins.length === 1 || activeOriginIds.has(orig.stop_id)) {
+                        activeRegionStats.set(orig.region_id, {
+                            minTime: 0,
+                            bestItem: null,
+                            count: 0,
+                            originName: orig.stop_name
+                        });
                     }
                 });
             }
@@ -2922,6 +2939,14 @@ document.addEventListener('DOMContentLoaded', function () {
         return bounds;
     }
 
+    function buildHubTransferNoticeHTML(opInfo) {
+        if (!opInfo || !opInfo.hub_transfer_note) return '';
+        return `<div class="features-hub-notice" role="note">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+            <span>${escapeHTML(i18n.t('hub_transfer_notice'))}</span>
+        </div>`;
+    }
+
     async function openDirectDetail(dest, options = {}) {
         const { userTriggered = true, activeOperator = null } = options;
         if (!dest) return;
@@ -3009,11 +3034,13 @@ document.addEventListener('DOMContentLoaded', function () {
             const roundtripBadge = (activeData.has_return ?? dest.has_return)
                 ? `<div class="features-detail-meta-row"><span class="features-meta-pill">${escapeHTML(i18n.t('features_roundtrip_btn'))}</span></div>`
                 : '';
+            const hubNoticeHtml = buildHubTransferNoticeHTML(op);
 
             detailBody.innerHTML = `
                 ${opSwitcherHtml}
                 ${daysHtml}
                 ${roundtripBadge}
+                ${hubNoticeHtml}
                 ${bookingHtml ? `<div class="features-detail-booking">${bookingHtml}</div>` : ''}
                 <div class="features-detail-actions">
                     <button type="button" class="features-mini-btn features-mini-btn--primary" id="detailDepartBtn">${escapeHTML(i18n.t('depart_from_dest', { city: dest.stop_name }))}</button>
@@ -3127,8 +3154,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 });
             }
 
+            const hubNoticeHtml = buildHubTransferNoticeHTML(op);
+
             detailBody.innerHTML = `
                 ${daysHtml}
+                ${hubNoticeHtml}
                 ${bookingHtml ? `<div class="features-detail-booking">${bookingHtml}</div>` : ''}
                 <div class="features-detail-actions">
                     ${lastStop && lastStop.stop_id !== primary.stop_id ? `<button type="button" class="features-mini-btn features-mini-btn--primary" id="detailDepartTerminusBtn">${escapeHTML(i18n.t('depart_from_dest', { city: lastStop.stop_name }))}</button>` : ''}
@@ -3277,8 +3307,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 ? renderOperatingDaysHTML(m.common_days_mask, (k, p) => k === 'operating_days_label' ? i18n.t('common_operating_days') : i18n.t(k, p))
                 : '';
 
+            const meetingHubNoticeHtml = buildHubTransferNoticeHTML(opA.hub_transfer_note ? opA : (opB.hub_transfer_note ? opB : null));
+
             detailBody.innerHTML = `
                 ${commonDaysBlock}
+                ${meetingHubNoticeHtml}
                 <div class="features-detail-leg">
                     <div class="features-detail-leg-head">
                         <span class="features-field-badge features-field-badge--a">A</span>

@@ -77,6 +77,12 @@
                 <div class="editorial-body">
                     <p>{{ t('search_info_note') }}</p>
                     <p>{{ t('data_sources_desc') }}</p>
+                    <p class="editorial-source-credit">
+                        CIS JŘ / <a href="https://data.jr.ggu.cz/" target="_blank" rel="noopener noreferrer">JrUtil</a> ·
+                        <a href="https://pieturas.lv" target="_blank" rel="noopener noreferrer">Pieturas</a> (<a href="https://gsvalbe.id.lv/pieturas/avoti.html" target="_blank" rel="noopener noreferrer">gsvalbe.id.lv</a>) ·
+                        <a href="https://www.trafiklab.se/" target="_blank" rel="noopener noreferrer">Trafiklab</a> / <a href="https://mobilitydatabase.org/" target="_blank" rel="noopener noreferrer">Mobility Database</a> (CC0) ·
+                        © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors (ODbL)
+                    </p>
                     {% if covered_operators_text or built_at_display %}
                     <dl class="editorial-meta-list">
                         {% if covered_operators_text %}
@@ -135,6 +141,18 @@
                         <details class="editorial-faq-item">
                             <summary>{{ t('faq_update_q') }}</summary>
                             <div class="editorial-faq-answer">{{ t('faq_update_a') }}</div>
+                        </details>
+                        <details class="editorial-faq-item">
+                            <summary>{{ t('faq_data_q') }}</summary>
+                            <div class="editorial-faq-answer">
+                                <p>{{ t('faq_data_a') }}</p>
+                                <p class="editorial-faq-cta">
+                                    <a href="{{ url_for_page('data') }}" class="editorial-legal-link">
+                                        <span>{{ t('faq_data_link') }}</span>
+                                        <span aria-hidden="true">&rarr;</span>
+                                    </a>
+                                </p>
+                            </div>
                         </details>
                         <details class="editorial-faq-item">
                             <summary>{{ t('faq_report_q') }}</summary>

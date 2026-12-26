@@ -90,13 +90,13 @@ Pipeline ETL (build_gtfs.py)
 | **Frontend** | HTML5, CSS3, Vanilla JS | Interface réactive, gestion d'état URL, thème jour/nuit, bottom-sheet tactile |
 | **Cartographie** | Leaflet 1.9 (Canvas) | Rendu performant du réseau, régions GeoJSON, tracés et étiquettes anti-collision |
 | **Sécurité & Cache** | Flask-Talisman, Flask-Limiter, Flask-Caching | En-têtes CSP, limitation de débit et mise en cache des requêtes API |
-| **Production & CI** | Gunicorn, Docker, GitHub Actions, Koyeb | Conteneurisation et redéploiement mensuel automatisé des données GTFS |
+| **Production & CI** | Gunicorn, Docker, GitHub Actions, Koyeb | Conteneurisation et redéploiement hebdomadaire automatisé des données GTFS |
 
 ---
 
 ## Pipeline de Traitement GTFS
 
-Le script `build_gtfs.py` compile les données à la demande ou automatiquement lors du build Docker (déclenché chaque 1er du mois par `.github/workflows/update_gtfs.yml` sur Koyeb) :
+Le script `build_gtfs.py` compile les données à la demande ou automatiquement lors du build Docker (déclenché chaque lundi matin par `.github/workflows/update_gtfs.yml` sur Koyeb) :
 
 ```mermaid
 flowchart LR
@@ -156,7 +156,7 @@ docker build -t liniabus .
 docker run -d -p 5000:5000 --name liniabus-app liniabus
 ```
 
-Le workflow `.github/workflows/update_gtfs.yml` redéploie le service Koyeb le 1er de chaque mois (variables/secrets GitHub : `KOYEB_API_TOKEN`, `KOYEB_SERVICE`).
+Le workflow `.github/workflows/update_gtfs.yml` redéploie le service Koyeb chaque lundi à 06h30 UTC (variables/secrets GitHub : `KOYEB_API_TOKEN`, `KOYEB_SERVICE`).
 
 ---
 
@@ -171,7 +171,7 @@ Le workflow `.github/workflows/update_gtfs.yml` redéploie le service Koyeb le 1
 
 ## Sources des Données
 
-- **Opérateurs GTFS** : flux ouverts configurés dans `config_data.py` (FlixBus Europe via data.gouv.fr, FlixBus Turquie et PACO via data.gouv.fr).
+- **Opérateurs GTFS** : flux ouverts configurés dans `config_data.py` (FlixBus Europe via data.gouv.fr, FlixBus Turquie, PACO via data.gouv.fr, Sindbad via Voyager.com, RegioJet via CIS JŘ / [JrUtil](https://data.jr.ggu.cz/) — géolocalisation d'arrêts enrichie © OpenStreetMap contributors, ODbL — Lux Express + Ecolines via [Pieturas](https://pieturas.lv) / [gsvalbe.id.lv](https://gsvalbe.id.lv/pieturas/avoti.html), et Vy bus4you via Trafiklab / [Mobility Database](https://mobilitydatabase.org/), licence CC0).
 - **Limites régionales** : découpages NUTS-2 Eurostat complétés par geoBoundaries (Ukraine, Moldavie, Bosnie-Herzégovine, Andorre, Biélorussie).
 - **Fond cartographique** : tuiles et données OpenStreetMap.
 

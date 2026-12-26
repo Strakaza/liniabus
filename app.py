@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Serveur Flask principal de Liniabus : routage multilingue SSR, SEO, API GTFS et sécurité."""
 
+import heapq
 import itertools
 import json
 import logging
@@ -27,6 +28,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config_data import (
     BASE_URL,
+    COUNTRY_NAMES_EN,
+    COUNTRY_NAMES_FR,
     DEFAULT_LANG,
     DEFAULT_OPERATOR_STYLE,
     LANDING_BG_CITIES,
@@ -428,6 +431,7 @@ def _load_stop_index() -> dict:
             "has_stop_count_col": False,
             "has_days_mask_col": False,
             "has_trip_schedule_cols": False,
+            "has_pickup_col": False,
             "has_direct_links": False,
             "has_line_changes": False,
             "feed_min_date": None,
@@ -437,6 +441,8 @@ def _load_stop_index() -> dict:
             "has_prev_snapshot": False,
             "active_operator_ids": [],
             "edge_shapes": {},
+            "road_adj": {},
+            "road_snap": {},
         }
 
     if _STOP_INDEX_CACHE is not None and _STOP_INDEX_MTIME == mtime:
@@ -455,6 +461,7 @@ def _load_stop_index() -> dict:
             stop_cols = {r[1] for r in conn.execute("PRAGMA table_info(stops)").fetchall()}
             route_cols = {r[1] for r in conn.execute("PRAGMA table_info(routes)").fetchall()}
             trip_cols = {r[1] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+            st_cols = {r[1] for r in conn.execute("PRAGMA table_info(stop_times)").fetchall()}
 
             has_slug_col = "stop_slug" in stop_cols and "stop_name_search" in stop_cols
             select_sql = (
@@ -488,6 +495,7 @@ def _load_stop_index() -> dict:
             has_stop_count_col = "stop_count" in trip_cols
             has_days_mask_col = "days_mask" in trip_cols
             has_trip_schedule_cols = "avg_daily_departures" in trip_cols and "valid_from" in trip_cols
+            has_pickup_col = "pickup_type" in st_cols
             has_direct_links = "direct_links" in tables
             has_line_changes = "line_changes" in tables
 
@@ -520,6 +528,97 @@ def _load_stop_index() -> dict:
                 )
 
         _assign_stop_regions(stops_list)
+
+        # Graphe routier en mémoire (issu d'edge_shapes), pondéré par la longueur routière réelle de la polyline
+        # avec pénalité sur les tronçons à fort détour (ex. boucles côtières Szczecin->Stralsund->Rostock)
+        road_adj: dict[str, list[tuple[str, float]]] = {}
+        for (a_id, b_id), poly in edge_shapes.items():
+            sa = stops_by_id.get(a_id)
+            sb = stops_by_id.get(b_id)
+            if not sa or not sb or sa["stop_lat"] is None or sb["stop_lat"] is None:
+                continue
+            dkm = _approx_km([sa["stop_lat"], sa["stop_lon"]], [sb["stop_lat"], sb["stop_lon"]])
+            pts = _decode_edge_polyline(poly) if poly else []
+            if len(pts) >= 2:
+                plen = sum(_approx_km(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+            else:
+                plen = dkm
+            ratio = plen / max(dkm, 0.5)
+            penalty = 1.0 + max(0.0, ratio - 1.30) * 2.5
+            # Pénalise également les demi-tours / antennes aller-retour (> 5 km) dans un tronçon
+            if len(pts) >= 3:
+                for i in range(1, len(pts) - 1):
+                    v1x = pts[i][0] - pts[i - 1][0]
+                    v1y = pts[i][1] - pts[i - 1][1]
+                    v2x = pts[i + 1][0] - pts[i][0]
+                    v2y = pts[i + 1][1] - pts[i][1]
+                    l1 = math.hypot(v1x, v1y)
+                    l2 = math.hypot(v2x, v2y)
+                    if l1 > 0.05 and l2 > 0.05 and (v1x * v2x + v1y * v2y) / (l1 * l2) < -0.75:
+                        penalty *= 2.0
+                        break
+            w = max(plen, dkm) * penalty
+            road_adj.setdefault(a_id, []).append((b_id, w))
+            road_adj.setdefault(b_id, []).append((a_id, w))
+
+        road_snap: dict[str, str] = {}
+        if road_adj:
+            # Identifie les composantes majeures (>= 50 nœuds, ex. le réseau routier paneuropéen)
+            seen_comp: set[str] = set()
+            road_main_nodes: set[str] = set()
+            for start_nid in road_adj:
+                if start_nid in seen_comp:
+                    continue
+                q = [start_nid]
+                seen_comp.add(start_nid)
+                qi = 0
+                while qi < len(q):
+                    u = q[qi]
+                    qi += 1
+                    for v, _ in road_adj.get(u, ()):
+                        if v not in seen_comp:
+                            seen_comp.add(v)
+                            q.append(v)
+                if len(q) >= 50:
+                    road_main_nodes.update(q)
+            if not road_main_nodes:
+                road_main_nodes = set(road_adj.keys())
+
+            grid_nodes: dict[tuple[int, int], list[str]] = {}
+            main_node_coords: list[tuple[str, float, float]] = []
+            for nid in road_main_nodes:
+                sm = stops_by_id[nid]
+                cell = (int(math.floor(sm["stop_lat"])), int(math.floor(sm["stop_lon"])))
+                grid_nodes.setdefault(cell, []).append(nid)
+                main_node_coords.append((nid, sm["stop_lat"], sm["stop_lon"]))
+
+            for sid, sm in stops_by_id.items():
+                if sid in road_main_nodes or sm["stop_lat"] is None or sm["stop_lon"] is None:
+                    continue
+                gx, gy = int(math.floor(sm["stop_lat"])), int(math.floor(sm["stop_lon"]))
+                best_nid = None
+                best_d = 75.0
+                p = [sm["stop_lat"], sm["stop_lon"]]
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for cand in grid_nodes.get((gx + dx, gy + dy), ()):
+                            cm = stops_by_id[cand]
+                            d = _approx_km(p, [cm["stop_lat"], cm["stop_lon"]])
+                            if d < best_d:
+                                best_d = d
+                                best_nid = cand
+                if best_nid is None:
+                    # Repli régional jusqu'à 350 km (ex. Ukraine orientale) pour suivre le tronc autoroutier
+                    best_d = 350.0
+                    for cand, clat, clon in main_node_coords:
+                        if abs(clat - p[0]) > 4.0 or abs(clon - p[1]) > 6.0:
+                            continue
+                        d = _approx_km(p, [clat, clon])
+                        if d < best_d:
+                            best_d = d
+                            best_nid = cand
+                if best_nid:
+                    road_snap[sid] = best_nid
 
         # Résolution dynamique des TOP_HUBS contre la BDD réelle (zéro UUID cassé !)
         hub_key_to_stop: dict[str, dict] = {}
@@ -554,6 +653,7 @@ def _load_stop_index() -> dict:
             "has_stop_count_col": has_stop_count_col,
             "has_days_mask_col": has_days_mask_col,
             "has_trip_schedule_cols": has_trip_schedule_cols,
+            "has_pickup_col": has_pickup_col,
             "has_direct_links": has_direct_links,
             "has_line_changes": has_line_changes,
             "feed_min_date": meta_map.get("feed_min_date"),
@@ -563,6 +663,8 @@ def _load_stop_index() -> dict:
             "has_prev_snapshot": meta_map.get("has_prev_snapshot") == "1",
             "active_operator_ids": active_operator_ids,
             "edge_shapes": edge_shapes,
+            "road_adj": road_adj,
+            "road_snap": road_snap,
         }
         _STOP_INDEX_CACHE = index
         _STOP_INDEX_MTIME = mtime
@@ -869,6 +971,8 @@ def get_stop_info_and_routes(stop_id_input: str) -> dict:
                 )
                 order_expr = "stop_count DESC"
 
+            pickup_filter = "AND COALESCE(st.pickup_type, 0) != 1" if idx.get("has_pickup_col") else ""
+
             query = f"""
                 SELECT
                     t.trip_id,
@@ -886,12 +990,14 @@ def get_stop_info_and_routes(stop_id_input: str) -> dict:
                 JOIN routes r ON t.route_id = r.route_id
                 WHERE st.stop_id = ?
                   AND {non_terminus_filter}
+                  {pickup_filter}
                 GROUP BY t.trip_id
                 ORDER BY {order_expr}
             """
             routes_cursor = conn.execute(query, (s_id,))
             passing_routes = []
             seen_routes = set()
+            route_op_counts: dict[tuple[str, str], int] = {}
             trip_origin_seq: dict[str, int] = {}
 
             for row in routes_cursor:
@@ -903,8 +1009,10 @@ def get_stop_info_and_routes(stop_id_input: str) -> dict:
                 operator = row["operator_id"] or get_operator_from_id(route_id)
 
                 uniq_key = (route_id, display_name, operator)
-                if uniq_key not in seen_routes:
+                rk = (route_id, operator)
+                if uniq_key not in seen_routes and route_op_counts.get(rk, 0) < 2:
                     seen_routes.add(uniq_key)
+                    route_op_counts[rk] = route_op_counts.get(rk, 0) + 1
                     t_id = row["trip_id"]
                     trip_origin_seq[t_id] = int(row["origin_seq"])
                     passing_routes.append({
@@ -1183,15 +1291,80 @@ def _closest_on_shape(pts: list[list[float]], target: list[float]) -> tuple[int,
     return best_i, best_t, best_p, math.sqrt(best_d2) * 111.32
 
 
+def _find_road_graph_path(
+    start_id: str,
+    goal_id: str,
+    stops_by_id: dict,
+    road_adj: dict[str, list[tuple[str, float]]],
+    road_snap: dict[str, str],
+) -> list[str] | None:
+    """Trouve le plus court chemin routier (A*) sur le graphe edge_shapes entre deux arrêts."""
+    if not road_adj or start_id == goal_id:
+        return None
+    s_node = road_snap.get(start_id, start_id) if (start_id in road_snap or start_id in road_adj) else None
+    g_node = road_snap.get(goal_id, goal_id) if (goal_id in road_snap or goal_id in road_adj) else None
+    if not s_node or not g_node or s_node == g_node:
+        return None
+    sm = stops_by_id.get(s_node)
+    gm = stops_by_id.get(g_node)
+    raw_a = stops_by_id.get(start_id)
+    raw_b = stops_by_id.get(goal_id)
+    if not sm or not gm or sm["stop_lat"] is None or gm["stop_lat"] is None:
+        return None
+    if raw_a and raw_b and raw_a["stop_lat"] is not None and raw_b["stop_lat"] is not None:
+        raw_dkm = _approx_km([raw_a["stop_lat"], raw_a["stop_lon"]], [raw_b["stop_lat"], raw_b["stop_lon"]])
+        tail_km = (
+            (0.0 if s_node == start_id else _approx_km([raw_a["stop_lat"], raw_a["stop_lon"]], [sm["stop_lat"], sm["stop_lon"]]))
+            + (0.0 if g_node == goal_id else _approx_km([raw_b["stop_lat"], raw_b["stop_lon"]], [gm["stop_lat"], gm["stop_lon"]]))
+        )
+        if raw_dkm > 0 and tail_km >= raw_dkm * 0.75:
+            return None
+
+    glat, glon = gm["stop_lat"], gm["stop_lon"]
+    direct = _approx_km([sm["stop_lat"], sm["stop_lon"]], [glat, glon])
+    max_dist = max(direct * 2.25, direct + 80.0)
+    pq: list[tuple[float, float, str]] = [(direct, 0.0, s_node)]
+    g_score: dict[str, float] = {s_node: 0.0}
+    parent: dict[str, str] = {}
+
+    while pq:
+        _f, g, u = heapq.heappop(pq)
+        if u == g_node:
+            path = [u]
+            while u in parent:
+                u = parent[u]
+                path.append(u)
+            path.reverse()
+            return path
+        if g > g_score.get(u, 1e18):
+            continue
+        for v, w in road_adj.get(u, ()):
+            ng = g + w
+            if ng > max_dist or ng >= g_score.get(v, 1e18):
+                continue
+            sv = stops_by_id.get(v)
+            if not sv or sv["stop_lat"] is None:
+                continue
+            h = _approx_km([sv["stop_lat"], sv["stop_lon"]], [glat, glon])
+            if ng + h <= max_dist:
+                g_score[v] = ng
+                parent[v] = u
+                heapq.heappush(pq, (ng + h, ng, v))
+    return None
+
+
 def _repair_trip_shape_points(
     raw_shape_points: list[list[float]],
     ordered_stops: list[dict],
     edge_shapes: dict[tuple[str, str], str],
+    stops_by_id: dict | None = None,
+    road_adj: dict[str, list[tuple[str, float]]] | None = None,
+    road_snap: dict[str, str] | None = None,
 ) -> list[list[float]]:
     """
     Garantit qu'un tracé de ligne (/api/trip_details) suit la route de bout en bout sans saut droit :
     conserve la shape GTFS haute résolution sur chaque tronçon sain et remplace tout tronçon manquant
-    ou comportant un saut en ligne droite par la géométrie routière pré-calculée (edge_shapes).
+    ou comportant un saut en ligne droite par la géométrie routière pré-calculée (edge_shapes ou chemin A*).
     """
     valid_stops = [
         s for s in ordered_stops
@@ -1249,6 +1422,34 @@ def _repair_trip_shape_points(
                     pts[0] = pa
                     pts[-1] = pb
                     chosen = pts
+
+        if chosen is None and edge_shapes and road_adj and stops_by_id and dkm > 5.0:
+            path_nodes = _find_road_graph_path(a_id, b_id, stops_by_id, road_adj, road_snap or {})
+            if path_nodes and len(path_nodes) >= 2:
+                stitched: list[list[float]] = []
+                if path_nodes[0] != a_id:
+                    stitched.append(pa)
+                for u, v in zip(path_nodes, path_nodes[1:]):
+                    ek = (u, v) if u < v else (v, u)
+                    poly = edge_shapes.get(ek)
+                    if poly:
+                        seg = _decode_edge_polyline(poly)
+                        if u > v:
+                            seg.reverse()
+                    else:
+                        su, sv = stops_by_id.get(u), stops_by_id.get(v)
+                        seg = [[su["stop_lat"], su["stop_lon"]], [sv["stop_lat"], sv["stop_lon"]]] if (su and sv) else []
+                    if seg:
+                        if not stitched:
+                            stitched.extend(seg)
+                        else:
+                            stitched.extend(seg[1:])
+                if path_nodes[-1] != b_id:
+                    stitched.append(pb)
+                if len(stitched) >= 3:
+                    stitched[0] = pa
+                    stitched[-1] = pb
+                    chosen = stitched
 
         if chosen is None:
             chosen = [pa, pb]
@@ -1339,7 +1540,12 @@ def get_trip_details_and_shape(trip_id_input: str) -> dict:
                         trip_shape_points.append([float(row["shape_pt_lat"]), float(row["shape_pt_lon"])])
 
             trip_shape_points = _repair_trip_shape_points(
-                trip_shape_points, ordered_stops, idx.get("edge_shapes") or {}
+                trip_shape_points,
+                ordered_stops,
+                idx.get("edge_shapes") or {},
+                stops_by_id=idx.get("stops_by_id"),
+                road_adj=idx.get("road_adj"),
+                road_snap=idx.get("road_snap"),
             )
 
             combined_days_mask = int(trip_row["days_mask"]) if trip_row["days_mask"] is not None else 127
@@ -1489,6 +1695,633 @@ def get_ssr_connected_stops(stop_id: str, current_lang: str, source_slug: str | 
 # --- RENDU DE PAGE ---
 
 
+_NETWORK_STATS_LOCK = threading.Lock()
+_NETWORK_STATS_CACHE: dict | None = None
+_NETWORK_STATS_MTIME: float | None = None
+
+
+def _fmt_hm(total_min: int | float | None) -> str:
+    if total_min is None:
+        return "—"
+    m_int = max(0, int(round(total_min)))
+    h, m = divmod(m_int, 60)
+    return f"{h}h{m:02d}" if h else f"{m} min"
+
+
+def _get_network_data_stats() -> dict:
+    """Calcule et met en cache les grands chiffres du réseau GTFS (invalidé automatiquement si gtfs.sqlite change)."""
+    global _NETWORK_STATS_CACHE, _NETWORK_STATS_MTIME
+    db_path = _db_file_path()
+    try:
+        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else None
+    except OSError:
+        mtime = None
+
+    with _NETWORK_STATS_LOCK:
+        if _NETWORK_STATS_CACHE is not None and _NETWORK_STATS_MTIME == mtime:
+            return _NETWORK_STATS_CACHE
+
+        idx = _load_stop_index()
+        stops_by_id = idx["stops_by_id"]
+        hub_excluded_ops = {op_id for op_id, cfg in OPERATORS.items() if cfg.get("exclude_from_meeting_point")}
+
+        empty_stats = {
+            "summary": {
+                "cities_count": len(stops_by_id),
+                "countries_count": 0,
+                "regions_count": 0,
+                "routes_count": 0,
+                "trips_count": 0,
+                "links_count": 0,
+                "unique_od_count": 0,
+                "undirected_pairs_count": 0,
+                "direct_single_bus_links": 0,
+                "seasonal_links_count": 0,
+                "operators_count": len(idx.get("active_operator_ids") or []),
+                "international_pct": 0.0,
+                "avg_direct_duration_label": "—",
+                "feed_min_date": idx.get("feed_min_date"),
+                "feed_max_date": idx.get("feed_max_date"),
+                "built_at": idx.get("built_at"),
+            },
+            "top_hubs_direct": [],
+            "top_hubs_all": [],
+            "longest_lines": [],
+            "busiest_intl_corridors": [],
+            "busiest_domestic_corridors": [],
+            "operators_breakdown": [],
+            "duration_buckets": [],
+            "top_countries": [],
+            "records": {},
+        }
+        if not idx.get("has_direct_links") or not os.path.exists(db_path):
+            _NETWORK_STATS_CACHE = empty_stats
+            _NETWORK_STATS_MTIME = mtime
+            return empty_stats
+
+        cc_by_stop: dict[str, str] = {}
+        regions_set: set[str] = set()
+        cc_cities: dict[str, int] = {}
+        for sid, s in stops_by_id.items():
+            rid = s.get("region_id") or ""
+            if rid:
+                regions_set.add(rid)
+                cc = rid[:2].upper()
+                cc_by_stop[sid] = cc
+                cc_cities[cc] = cc_cities.get(cc, 0) + 1
+
+        with closing(get_db()) as conn:
+            routes_count = int(conn.execute("SELECT COUNT(*) FROM routes").fetchone()[0])
+            trips_count = int(conn.execute("SELECT COUNT(*) FROM trips").fetchone()[0])
+            links_count = int(conn.execute("SELECT COUNT(*) FROM direct_links").fetchone()[0])
+            unique_od_count = int(
+                conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT origin_stop_id, dest_stop_id FROM direct_links)").fetchone()[0]
+            )
+            undirected_pairs_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT MIN(origin_stop_id, dest_stop_id), MAX(origin_stop_id, dest_stop_id) FROM direct_links)"
+                ).fetchone()[0]
+            )
+            seasonal_links_count = int(conn.execute("SELECT COUNT(*) FROM direct_links WHERE is_seasonal = 1").fetchone()[0])
+
+            # International share
+            intl_links = 0
+            for r in conn.execute("SELECT origin_stop_id, dest_stop_id FROM direct_links"):
+                c1 = cc_by_stop.get(r[0])
+                c2 = cc_by_stop.get(r[1])
+                if c1 and c2 and c1 != c2:
+                    intl_links += 1
+            international_pct = round(intl_links * 100.0 / links_count, 1) if links_count else 0.0
+
+            # Clause SQL d'exclusion des opérateurs à correspondance hub (ex. Sindbad)
+            if hub_excluded_ops:
+                excl_ph = ",".join("?" for _ in hub_excluded_ops)
+                excl_params = tuple(sorted(hub_excluded_ops))
+                direct_where = f"operator_id NOT IN ({excl_ph})"
+                direct_where_l = f"l.operator_id NOT IN ({excl_ph})"
+                direct_where_t = f"t.operator_id NOT IN ({excl_ph})"
+            else:
+                excl_params = ()
+                direct_where = "1=1"
+                direct_where_l = "1=1"
+                direct_where_t = "1=1"
+
+            direct_single_bus_links = int(
+                conn.execute(f"SELECT COUNT(*) FROM direct_links WHERE {direct_where}", excl_params).fetchone()[0]
+            )
+            avg_direct_min = conn.execute(
+                f"SELECT AVG(min_duration_min) FROM direct_links WHERE {direct_where} AND min_duration_min IS NOT NULL",
+                excl_params,
+            ).fetchone()[0]
+
+            # Opérateurs par ville (pour afficher les pastilles sur les hubs)
+            ops_per_stop: dict[str, list[str]] = {}
+            for r in conn.execute("SELECT DISTINCT origin_stop_id, operator_id FROM direct_links"):
+                ops_per_stop.setdefault(r[0], []).append(r[1])
+            for sid in ops_per_stop:
+                ops_per_stop[sid].sort(
+                    key=lambda op: (-(OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("priority", 0)), op)
+                )
+
+            def _build_hubs(where_sql: str, params: tuple, filter_ops_set: set[str] | None = None) -> list[dict]:
+                rows = conn.execute(
+                    f"""
+                    SELECT origin_stop_id, COUNT(DISTINCT dest_stop_id) AS dests
+                    FROM direct_links
+                    WHERE {where_sql}
+                    GROUP BY origin_stop_id
+                    ORDER BY dests DESC
+                    LIMIT 10
+                    """,
+                    params,
+                ).fetchall()
+                max_d = rows[0]["dests"] if rows else 1
+                out = []
+                for rank, r in enumerate(rows, start=1):
+                    sid = r["origin_stop_id"]
+                    s = stops_by_id.get(sid) or {}
+                    city_ops = [op for op in ops_per_stop.get(sid, []) if not filter_ops_set or op not in filter_ops_set]
+                    out.append({
+                        "rank": rank,
+                        "stop_id": sid,
+                        "name": s.get("stop_name") or sid,
+                        "cc": cc_by_stop.get(sid, ""),
+                        "destinations": int(r["dests"]),
+                        "pct": round(r["dests"] * 100.0 / max_d, 1),
+                        "operators": city_ops,
+                    })
+                return out
+
+            top_hubs_direct = _build_hubs(direct_where, excl_params, filter_ops_set=hub_excluded_ops)
+            top_hubs_all = _build_hubs("1=1", ())
+
+            # Top 10 lignes directes les plus longues (1 par route_id distincte, hors hubs)
+            long_rows = conn.execute(
+                f"""
+                SELECT t.route_id, l.origin_stop_id, l.dest_stop_id, l.operator_id,
+                       l.distance_km, l.min_duration_min, l.sample_trip_id, t.stop_count
+                FROM direct_links l
+                JOIN trips t ON l.sample_trip_id = t.trip_id
+                WHERE {direct_where_l} AND l.min_duration_min IS NOT NULL AND l.distance_km > 0
+                ORDER BY l.distance_km DESC
+                LIMIT 250
+                """,
+                excl_params,
+            ).fetchall()
+            longest_lines = []
+            seen_routes: set[str] = set()
+            seen_od_long: set[tuple[str, str]] = set()
+            for r in long_rows:
+                rid = r["route_id"]
+                pair = (min(r["origin_stop_id"], r["dest_stop_id"]), max(r["origin_stop_id"], r["dest_stop_id"]))
+                if rid in seen_routes or pair in seen_od_long:
+                    continue
+                seen_routes.add(rid)
+                seen_od_long.add(pair)
+                o = stops_by_id.get(r["origin_stop_id"]) or {}
+                d = stops_by_id.get(r["dest_stop_id"]) or {}
+                longest_lines.append({
+                    "rank": len(longest_lines) + 1,
+                    "origin_id": r["origin_stop_id"],
+                    "origin_name": o.get("stop_name") or r["origin_stop_id"],
+                    "origin_cc": cc_by_stop.get(r["origin_stop_id"], ""),
+                    "dest_id": r["dest_stop_id"],
+                    "dest_name": d.get("stop_name") or r["dest_stop_id"],
+                    "dest_cc": cc_by_stop.get(r["dest_stop_id"], ""),
+                    "trip_id": r["sample_trip_id"],
+                    "operator_id": r["operator_id"],
+                    "distance_km": int(round(r["distance_km"])),
+                    "duration_min": int(r["min_duration_min"]),
+                    "duration_label": _fmt_hm(r["min_duration_min"]),
+                    "stop_count": int(r["stop_count"] or 0),
+                })
+                if len(longest_lines) >= 10:
+                    break
+            max_km = longest_lines[0]["distance_km"] if longest_lines else 1
+            for item in longest_lines:
+                item["pct"] = round(item["distance_km"] * 100.0 / max_km, 1)
+
+            # Top 10 corridors les plus fréquents (internationaux & nationaux >= 60 km, hors aéroports/aires)
+            corr_rows = conn.execute(
+                f"""
+                SELECT origin_stop_id, dest_stop_id,
+                       SUM(departures_per_week) AS tot_wk,
+                       MIN(min_duration_min) AS dur,
+                       MAX(distance_km) AS dist,
+                       GROUP_CONCAT(DISTINCT operator_id) AS ops_csv
+                FROM direct_links
+                WHERE {direct_where} AND min_duration_min IS NOT NULL
+                GROUP BY origin_stop_id, dest_stop_id
+                ORDER BY tot_wk DESC
+                LIMIT 500
+                """,
+                excl_params,
+            ).fetchall()
+
+            def _is_airport_or_rest(name: str) -> bool:
+                low = (name or "").lower()
+                return any(w in low for w in ("airport", "aéroport", "flughafen", "tempo", "service", "autohof", "aire de"))
+
+            busiest_intl: list[dict] = []
+            busiest_dom: list[dict] = []
+            seen_intl: set[tuple[str, str]] = set()
+            seen_dom: set[tuple[str, str]] = set()
+            for r in corr_rows:
+                oid, did = r["origin_stop_id"], r["dest_stop_id"]
+                o = stops_by_id.get(oid) or {}
+                d = stops_by_id.get(did) or {}
+                on, dn = o.get("stop_name") or oid, d.get("stop_name") or did
+                if _is_airport_or_rest(on) or _is_airport_or_rest(dn):
+                    continue
+                c1, c2 = cc_by_stop.get(oid, ""), cc_by_stop.get(did, "")
+                pair = (min(oid, did), max(oid, did))
+                ops_list = sorted(
+                    [op for op in (r["ops_csv"] or "").split(",") if op],
+                    key=lambda op: (-(OPERATORS.get(op, DEFAULT_OPERATOR_STYLE).get("priority", 0)), op),
+                )
+                entry = {
+                    "origin_id": oid,
+                    "origin_name": on,
+                    "origin_cc": c1,
+                    "dest_id": did,
+                    "dest_name": dn,
+                    "dest_cc": c2,
+                    "per_week": int(round(r["tot_wk"] or 0)),
+                    "per_day": int(round((r["tot_wk"] or 0) / 7.0)),
+                    "duration_label": _fmt_hm(r["dur"]),
+                    "distance_km": int(round(r["dist"] or 0)),
+                    "operators": ops_list,
+                }
+                if c1 and c2 and c1 != c2:
+                    if pair not in seen_intl and len(busiest_intl) < 10:
+                        seen_intl.add(pair)
+                        entry["rank"] = len(busiest_intl) + 1
+                        busiest_intl.append(entry)
+                elif (r["dist"] or 0) >= 60:
+                    if pair not in seen_dom and len(busiest_dom) < 10:
+                        seen_dom.add(pair)
+                        entry["rank"] = len(busiest_dom) + 1
+                        busiest_dom.append(entry)
+                if len(busiest_intl) >= 10 and len(busiest_dom) >= 10:
+                    break
+
+            for lst in (busiest_intl, busiest_dom):
+                max_w = lst[0]["per_week"] if lst else 1
+                for item in lst:
+                    item["pct"] = round(item["per_week"] * 100.0 / max_w, 1)
+
+            # Répartition par opérateur
+            routes_by_op = {
+                r[0]: int(r[1])
+                for r in conn.execute("SELECT operator_id, COUNT(*) FROM routes GROUP BY operator_id").fetchall()
+            }
+            op_rows = conn.execute(
+                """
+                SELECT operator_id,
+                       COUNT(*) AS links,
+                       COUNT(DISTINCT origin_stop_id) AS cities,
+                       MAX(distance_km) AS max_km,
+                       AVG(min_duration_min) AS avg_dur
+                FROM direct_links
+                GROUP BY operator_id
+                ORDER BY cities DESC, links DESC
+                """
+            ).fetchall()
+            max_op_cities = op_rows[0]["cities"] if op_rows else 1
+            operators_breakdown = []
+            for r in op_rows:
+                op_id = r["operator_id"]
+                cfg = OPERATORS.get(op_id, DEFAULT_OPERATOR_STYLE)
+                operators_breakdown.append({
+                    "id": op_id,
+                    "name": cfg.get("name", op_id),
+                    "cities_count": int(r["cities"]),
+                    "routes_count": routes_by_op.get(op_id, 0),
+                    "links_count": int(r["links"]),
+                    "max_distance_km": int(round(r["max_km"] or 0)),
+                    "avg_duration_label": _fmt_hm(r["avg_dur"]),
+                    "hub_transfer_note": bool(cfg.get("hub_transfer_note")),
+                    "pct_cities": round(r["cities"] * 100.0 / max_op_cities, 1),
+                    "color": cfg.get("color", "#6b7280"),
+                    "badge_bg": cfg.get("badge_bg", "rgba(107, 114, 128, 0.12)"),
+                    "badge_text": cfg.get("badge_text", "#4b5563"),
+                    "badge_dark_bg": cfg.get("badge_dark_bg", "rgba(148, 163, 184, 0.16)"),
+                    "badge_dark_text": cfg.get("badge_dark_text", "#cbd5e1"),
+                })
+
+            # Répartition des durées (trajets directs sans correspondance, aux 4 couleurs exactes de la carte)
+            bucket_defs = [
+                ("lt3", "< 3h", "#059669", "min_duration_min < 180"),
+                ("3to6", "3–6h", "#0d9488", "min_duration_min >= 180 AND min_duration_min < 360"),
+                ("6to10", "6–10h", "#2563eb", "min_duration_min >= 360 AND min_duration_min < 600"),
+                ("gt10", "> 10h", "#4338ca", "min_duration_min >= 600"),
+            ]
+            tot_dur = max(
+                1,
+                int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM direct_links WHERE {direct_where} AND min_duration_min IS NOT NULL",
+                        excl_params,
+                    ).fetchone()[0]
+                ),
+            )
+            duration_buckets = []
+            for key, label, color, cond in bucket_defs:
+                cnt = int(
+                    conn.execute(
+                        f"SELECT COUNT(*) FROM direct_links WHERE {direct_where} AND {cond}",
+                        excl_params,
+                    ).fetchone()[0]
+                )
+                duration_buckets.append({
+                    "key": key,
+                    "label": label,
+                    "color": color,
+                    "count": cnt,
+                    "pct": round(cnt * 100.0 / tot_dur, 1),
+                })
+
+            # Top 12 pays par nombre de villes desservies
+            sorted_ccs = sorted(cc_cities.items(), key=lambda x: (-x[1], x[0]))[:12]
+            max_cc = sorted_ccs[0][1] if sorted_ccs else 1
+            top_countries = [
+                {"rank": i + 1, "cc": cc, "cities_count": cnt, "pct": round(cnt * 100.0 / max_cc, 1)}
+                for i, (cc, cnt) in enumerate(sorted_ccs)
+            ]
+
+            # Records insolites
+            records: dict = {}
+            ms_row = conn.execute(
+                f"""
+                SELECT t.trip_id, t.trip_headsign, t.stop_count, t.operator_id,
+                       (SELECT st.stop_id FROM stop_times st WHERE st.trip_id = t.trip_id ORDER BY st.stop_sequence ASC LIMIT 1) AS first_stop
+                FROM trips t
+                WHERE {direct_where_t}
+                ORDER BY t.stop_count DESC
+                LIMIT 1
+                """,
+                excl_params,
+            ).fetchone()
+            if ms_row:
+                records["most_stops_line"] = {
+                    "trip_id": ms_row["trip_id"],
+                    "name": ms_row["trip_headsign"],
+                    "stop_count": int(ms_row["stop_count"]),
+                    "operator_id": ms_row["operator_id"],
+                    "origin_id": ms_row["first_stop"],
+                }
+
+            max_ops_cnt = max((len(v) for v in ops_per_stop.values()), default=0)
+            if max_ops_cnt >= 2:
+                multi_cities = [
+                    {
+                        "stop_id": sid,
+                        "name": (stops_by_id.get(sid) or {}).get("stop_name") or sid,
+                        "operators": ops,
+                    }
+                    for sid, ops in ops_per_stop.items()
+                    if len(ops) == max_ops_cnt
+                ]
+                multi_cities.sort(key=lambda c: c["name"])
+                records["max_operators_in_city"] = {
+                    "count": max_ops_cnt,
+                    "cities": multi_cities[:8],
+                }
+
+            if hub_excluded_ops:
+                hub_row = conn.execute(
+                    f"""
+                    SELECT origin_stop_id, dest_stop_id, operator_id, distance_km, min_duration_min
+                    FROM direct_links
+                    WHERE operator_id IN ({excl_ph}) AND min_duration_min IS NOT NULL
+                    ORDER BY distance_km DESC
+                    LIMIT 1
+                    """,
+                    excl_params,
+                ).fetchone()
+                if hub_row:
+                    records["longest_hub_link"] = {
+                        "origin_id": hub_row["origin_stop_id"],
+                        "origin_name": (stops_by_id.get(hub_row["origin_stop_id"]) or {}).get("stop_name") or hub_row["origin_stop_id"],
+                        "dest_name": (stops_by_id.get(hub_row["dest_stop_id"]) or {}).get("stop_name") or hub_row["dest_stop_id"],
+                        "operator_id": hub_row["operator_id"],
+                        "distance_km": int(round(hub_row["distance_km"])),
+                        "duration_label": _fmt_hm(hub_row["min_duration_min"]),
+                    }
+
+        result = {
+            "summary": {
+                "cities_count": len(stops_by_id),
+                "countries_count": len(cc_cities),
+                "regions_count": len(regions_set),
+                "routes_count": routes_count,
+                "trips_count": trips_count,
+                "links_count": links_count,
+                "unique_od_count": unique_od_count,
+                "undirected_pairs_count": undirected_pairs_count,
+                "direct_single_bus_links": direct_single_bus_links,
+                "seasonal_links_count": seasonal_links_count,
+                "operators_count": len(operators_breakdown),
+                "international_pct": international_pct,
+                "avg_direct_duration_label": _fmt_hm(avg_direct_min),
+                "feed_min_date": idx.get("feed_min_date"),
+                "feed_max_date": idx.get("feed_max_date"),
+                "built_at": idx.get("built_at"),
+            },
+            "top_hubs_direct": top_hubs_direct,
+            "top_hubs_all": top_hubs_all,
+            "longest_lines": longest_lines,
+            "busiest_intl_corridors": busiest_intl,
+            "busiest_domestic_corridors": busiest_dom,
+            "operators_breakdown": operators_breakdown,
+            "duration_buckets": duration_buckets,
+            "top_countries": top_countries,
+            "records": records,
+        }
+        _NETWORK_STATS_CACHE = result
+        _NETWORK_STATS_MTIME = mtime
+        return result
+
+
+@app.route("/api/network_stats")
+@cache.cached(timeout=3600)
+def api_network_stats():
+    return jsonify(_get_network_data_stats())
+
+
+_OVERVIEW_MAP_LOCK = threading.Lock()
+_OVERVIEW_MAP_CACHE: dict | None = None
+_OVERVIEW_MAP_MTIME: float | None = None
+
+
+def _encode_poly_1e4(pts: list[tuple[float, float]]) -> str:
+    out: list[str] = []
+    prev_la = 0
+    prev_lo = 0
+    for lat, lon in pts:
+        la = int(round(lat * 10000))
+        lo = int(round(lon * 10000))
+        for v in (la - prev_la, lo - prev_lo):
+            v = ~(v << 1) if v < 0 else (v << 1)
+            while v >= 0x20:
+                out.append(chr((0x20 | (v & 0x1F)) + 63))
+                v >>= 5
+            out.append(chr(v + 63))
+        prev_la, prev_lo = la, lo
+    return "".join(out)
+
+
+def _get_network_overview_map() -> dict:
+    """Retourne la géométrie allégée du réseau complet (régions desservies + tronçons routiers + grands hubs) pour /data."""
+    global _OVERVIEW_MAP_CACHE, _OVERVIEW_MAP_MTIME
+    db_path = _db_file_path()
+    try:
+        mtime = os.path.getmtime(db_path) if os.path.exists(db_path) else None
+    except OSError:
+        mtime = None
+
+    with _OVERVIEW_MAP_LOCK:
+        if _OVERVIEW_MAP_CACHE is not None and _OVERVIEW_MAP_MTIME == mtime:
+            return _OVERVIEW_MAP_CACHE
+
+        idx = _load_stop_index()
+        stops_by_id = idx["stops_by_id"]
+        edge_shapes = idx.get("edge_shapes") or {}
+        active_ops = [op_id for op_id in (idx.get("active_operator_ids") or []) if op_id in OPERATORS]
+        op_bit = {op_id: (1 << i) for i, op_id in enumerate(active_ops)}
+
+        regions: dict[str, dict] = {}
+        edges_mask: dict[tuple[str, str], int] = {}
+        fallback_edges: list[list] = []
+        hubs: list[list] = []
+
+        if idx.get("has_direct_links") and os.path.exists(db_path):
+            with closing(get_db()) as conn:
+                # 1. Opérateurs actifs par ville -> agrégation par région NUTS-2
+                ops_by_stop: dict[str, int] = {}
+                for sid, op_id in conn.execute("SELECT DISTINCT origin_stop_id, operator_id FROM direct_links"):
+                    b = op_bit.get(op_id, 0)
+                    if b:
+                        ops_by_stop[sid] = ops_by_stop.get(sid, 0) | b
+                for sid, op_id in conn.execute("SELECT DISTINCT dest_stop_id, operator_id FROM direct_links"):
+                    b = op_bit.get(op_id, 0)
+                    if b:
+                        ops_by_stop[sid] = ops_by_stop.get(sid, 0) | b
+
+                for sid, s in stops_by_id.items():
+                    rid = s.get("region_id")
+                    if not rid:
+                        continue
+                    smask = ops_by_stop.get(sid, 0)
+                    if not smask:
+                        continue
+                    reg = regions.get(rid)
+                    if reg is None:
+                        reg = {"c": 0, "m": 0, "o": {}}
+                        regions[rid] = reg
+                    reg["c"] += 1
+                    reg["m"] |= smask
+                    for op_id, b in op_bit.items():
+                        if smask & b:
+                            reg["o"][op_id] = reg["o"].get(op_id, 0) + 1
+
+                # 2. Attribution des tronçons routiers (edge_shapes) par opérateur via les arrêts consécutifs
+                consec_missing_by_op: dict[tuple[str, str], int] = {}
+                hub_ops = {op_id for op_id, cfg in OPERATORS.items() if cfg.get("exclude_from_meeting_point")}
+                for op_id, a, b in conn.execute(
+                    """
+                    SELECT DISTINCT t.operator_id,
+                           CASE WHEN st1.stop_id < st2.stop_id THEN st1.stop_id ELSE st2.stop_id END,
+                           CASE WHEN st1.stop_id < st2.stop_id THEN st2.stop_id ELSE st1.stop_id END
+                    FROM stop_times st1
+                    JOIN stop_times st2 ON st1.trip_id = st2.trip_id AND st2.stop_sequence = st1.stop_sequence + 1
+                    JOIN trips t ON st1.trip_id = t.trip_id
+                    """
+                ):
+                    if a == b:
+                        continue
+                    bit = op_bit.get(op_id, 0)
+                    if not bit:
+                        continue
+                    key = (a, b)
+                    if key in edge_shapes:
+                        edges_mask[key] = edges_mask.get(key, 0) | bit
+                    elif op_id not in hub_ops and op_id != "flixbus":
+                        consec_missing_by_op[key] = consec_missing_by_op.get(key, 0) | bit
+
+                # Pour les réseaux à hubs (ex. Sindbad), tague aussi les tronçons edge_shapes reliant deux villes desservies
+                for h_op in hub_ops:
+                    h_bit = op_bit.get(h_op, 0)
+                    if not h_bit:
+                        continue
+                    h_stops = {sid for sid, m in ops_by_stop.items() if m & h_bit}
+                    for key in edge_shapes:
+                        if key[0] in h_stops and key[1] in h_stops:
+                            edges_mask[key] = edges_mask.get(key, 0) | h_bit
+
+                # Ajoute les rares tronçons consécutifs courts (< 150 km) des opérateurs régionaux absents d'edge_shapes
+                for (a, b), mask in consec_missing_by_op.items():
+                    sa, sb = stops_by_id.get(a), stops_by_id.get(b)
+                    if not sa or not sb or sa["stop_lat"] is None or sb["stop_lat"] is None:
+                        continue
+                    if _approx_km([sa["stop_lat"], sa["stop_lon"]], [sb["stop_lat"], sb["stop_lon"]]) <= 150.0:
+                        poly = _encode_poly_1e4([(sa["stop_lat"], sa["stop_lon"]), (sb["stop_lat"], sb["stop_lon"])])
+                        fallback_edges.append([poly, mask])
+
+                # 3. Top 30 hubs majeurs (points cliquables sur la carte)
+                hub_where = (
+                    f"operator_id NOT IN ({','.join('?' for _ in hub_ops)})" if hub_ops else "1=1"
+                )
+                hub_params = tuple(sorted(hub_ops)) if hub_ops else ()
+                for r in conn.execute(
+                    f"""
+                    SELECT origin_stop_id, COUNT(DISTINCT dest_stop_id) AS dests
+                    FROM direct_links
+                    WHERE {hub_where}
+                    GROUP BY origin_stop_id
+                    ORDER BY dests DESC
+                    LIMIT 30
+                    """,
+                    hub_params,
+                ):
+                    sid = r["origin_stop_id"]
+                    s = stops_by_id.get(sid)
+                    if s and s.get("stop_lat") is not None and s.get("stop_lon") is not None:
+                        hubs.append([
+                            round(float(s["stop_lat"]), 4),
+                            round(float(s["stop_lon"]), 4),
+                            s["stop_name"],
+                            sid,
+                            int(r["dests"]),
+                            ops_by_stop.get(sid, 0),
+                        ])
+
+        # Construit la liste finale [poly, op_mask] (tous les edge_shapes actifs)
+        all_bit = (1 << len(active_ops)) - 1
+        edges_out = [[edge_shapes[k], m] for k, m in edges_mask.items() if m]
+        # Ajoute d'éventuels connecteurs routiers restants du cache pour la vue "Tous"
+        for k, poly in edge_shapes.items():
+            if k not in edges_mask and all_bit:
+                edges_out.append([poly, 0])
+        edges_out.extend(fallback_edges)
+
+        result = {
+            "operators": active_ops,
+            "regions": regions,
+            "edges": edges_out,
+            "hubs": hubs,
+        }
+        _OVERVIEW_MAP_CACHE = result
+        _OVERVIEW_MAP_MTIME = mtime
+        return result
+
+
+@app.route("/api/network_overview_map")
+@cache.cached(timeout=3600)
+def api_network_overview_map():
+    return jsonify(_get_network_overview_map())
+
+
 def _render_page(
     page_key: str,
     lang_code: str | None,
@@ -1535,6 +2368,8 @@ def _render_page(
             "badge_text": cfg.get("badge_text"),
             "badge_dark_bg": cfg.get("badge_dark_bg"),
             "badge_dark_text": cfg.get("badge_dark_text"),
+            "hub_transfer_note": bool(cfg.get("hub_transfer_note")),
+            "exclude_from_meeting_point": bool(cfg.get("exclude_from_meeting_point")),
             "booking_url": (cfg.get("booking_urls") or {}).get(
                 current_lang, (cfg.get("booking_urls") or {}).get("default")
             ),
@@ -1609,6 +2444,19 @@ def _render_page(
                 label = hub_cfg["name"] if current_lang == DEFAULT_LANG else hub_cfg.get("canonical_name", hub_cfg["name"])
                 suggested.append({"id": stop_entry["stop_id"], "name": label})
         context["suggested_cities"] = suggested
+    if template_name == "data.html":
+        stats = _get_network_data_stats()
+        context["network_stats"] = stats
+        context["country_names"] = COUNTRY_NAMES_FR if current_lang == "fr" else COUNTRY_NAMES_EN
+        sep_ch = "\u202f" if current_lang in {"fr", "cs", "sk", "pl", "sv", "fi", "et", "lv", "lt", "uk", "ru", "be", "bg"} else ","
+
+        def fmt_num(val) -> str:
+            try:
+                return f"{int(round(val)):,}".replace(",", sep_ch)
+            except (TypeError, ValueError):
+                return str(val)
+
+        context["fmt_num"] = fmt_num
     context.update(kwargs)
     return render_template(template_name, **context)
 
@@ -1974,7 +2822,7 @@ def _get_direct_hub_pairs(hub_keys: list[str]) -> list[tuple[str, str]]:
 @cache.cached(timeout=86400)
 def sitemap():
     idx = _load_stop_index()
-    pages = ["home", "map", "about", "legal"]
+    pages = ["home", "map", "about", "data", "legal"]
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n',
@@ -2227,6 +3075,8 @@ def _build_network_edges_from_trips(
     origins_by_id: dict,
     dest_entries: dict,
     edge_shapes: dict[tuple[str, str], str] | None = None,
+    road_adj: dict[str, list[tuple[str, float]]] | None = None,
+    road_snap: dict[str, str] | None = None,
 ) -> list[list]:
     """Reconstruit les arêtes dédupliquées du réseau de bus direct uniquement sur les tracés orientés filtrés."""
     trip_ids = sorted({e["sample_trip_id"] for e in dest_entries.values() if e.get("sample_trip_id")})
@@ -2305,6 +3155,113 @@ def _build_network_edges_from_trips(
             prev_id = cur_id
             prev_meta = cur_meta
 
+    # Décompose les tronçons sans géométrie routière (> 5 km, ex. sauts entre antennes Sindbad ou segments courts)
+    # en segments atomiques sur le graphe routier européen (Dijkstra groupé par nœud hub) : zéro ligne droite !
+    if edge_shapes and road_adj:
+        unrouted_candidates: list[tuple[tuple[str, str], str, str, str, str, int, float]] = []
+        node_freq: dict[str, int] = {}
+        snap = road_snap or {}
+        for ekey, e in list(edge_map.items()):
+            if ekey in edge_shapes:
+                continue
+            a_id, b_id = ekey
+            dkm = _approx_km([e[0], e[1]], [e[2], e[3]])
+            if dkm <= 5.0:
+                continue
+            sa = snap.get(a_id, a_id) if (a_id in snap or a_id in road_adj) else None
+            sb = snap.get(b_id, b_id) if (b_id in snap or b_id in road_adj) else None
+            if not sa or not sb or sa == sb:
+                continue
+            raw_a = stops_by_id.get(a_id)
+            raw_b = stops_by_id.get(b_id)
+            sma = stops_by_id.get(sa)
+            smb = stops_by_id.get(sb)
+            if not raw_a or not raw_b or not sma or not smb:
+                continue
+            if any(m["stop_lat"] is None for m in (raw_a, raw_b, sma, smb)):
+                continue
+            tail_km = (
+                (0.0 if sa == a_id else _approx_km([raw_a["stop_lat"], raw_a["stop_lon"]], [sma["stop_lat"], sma["stop_lon"]]))
+                + (0.0 if sb == b_id else _approx_km([raw_b["stop_lat"], raw_b["stop_lon"]], [smb["stop_lat"], smb["stop_lon"]]))
+            )
+            if tail_km >= dkm * 0.75:
+                continue
+            ref_km = max(dkm, _approx_km([sma["stop_lat"], sma["stop_lon"]], [smb["stop_lat"], smb["stop_lon"]]))
+            unrouted_candidates.append((ekey, a_id, b_id, sa, sb, e[4], ref_km))
+            node_freq[sa] = node_freq.get(sa, 0) + 1
+            node_freq[sb] = node_freq.get(sb, 0) + 1
+
+        unrouted_by_src: dict[str, list[tuple[tuple[str, str], str, str, str, int, float]]] = {}
+        for ekey, a_id, b_id, sa, sb, e_dur, ref_km in unrouted_candidates:
+            # Groupe par le nœud le plus fréquent pour réduire le nombre de Dijkstras sur les étoiles de hubs
+            if node_freq.get(sb, 0) > node_freq.get(sa, 0):
+                unrouted_by_src.setdefault(sb, []).append((ekey, b_id, a_id, sa, e_dur, ref_km))
+            else:
+                unrouted_by_src.setdefault(sa, []).append((ekey, a_id, b_id, sb, e_dur, ref_km))
+
+        def _add_atomic_edge(u: str, v: str, dur_val: int) -> None:
+            if u == v:
+                return
+            su = stops_by_id.get(u)
+            sv = stops_by_id.get(v)
+            if not su or not sv or su["stop_lat"] is None or sv["stop_lat"] is None:
+                return
+            ak = (u, v) if u < v else (v, u)
+            ex = edge_map.get(ak)
+            if ex is None:
+                edge_map[ak] = [
+                    round(su["stop_lat"], 4),
+                    round(su["stop_lon"], 4),
+                    round(sv["stop_lat"], 4),
+                    round(sv["stop_lon"], 4),
+                    dur_val,
+                ]
+            elif dur_val < ex[4]:
+                ex[4] = dur_val
+
+        for src_node, items in unrouted_by_src.items():
+            targets_needed = {it[3] for it in items}
+            max_needed = max(max(it[5] * 2.25, it[5] + 80.0) for it in items)
+            pq: list[tuple[float, str]] = [(0.0, src_node)]
+            dist_map: dict[str, float] = {src_node: 0.0}
+            parent: dict[str, str] = {}
+            found_targets: set[str] = set()
+            while pq and len(found_targets) < len(targets_needed):
+                d_u, u = heapq.heappop(pq)
+                if d_u > dist_map.get(u, 1e18):
+                    continue
+                if u in targets_needed:
+                    found_targets.add(u)
+                if d_u > max_needed:
+                    continue
+                for v, w in road_adj.get(u, ()):
+                    nd = d_u + w
+                    if nd <= max_needed and nd < dist_map.get(v, 1e18):
+                        dist_map[v] = nd
+                        parent[v] = u
+                        heapq.heappush(pq, (nd, v))
+
+            for ekey, a_id, b_id, sb, e_dur, ref_km in items:
+                if sb not in dist_map:
+                    continue
+                if dist_map[sb] > max(ref_km * 2.25, ref_km + 80.0):
+                    continue
+                path = [sb]
+                cur = sb
+                while cur in parent:
+                    cur = parent[cur]
+                    path.append(cur)
+                if path[-1] != src_node:
+                    continue
+                path.reverse()
+                edge_map.pop(ekey, None)
+                if src_node != a_id:
+                    _add_atomic_edge(a_id, src_node, e_dur)
+                for u, v in zip(path, path[1:]):
+                    _add_atomic_edge(u, v, e_dur)
+                if sb != b_id:
+                    _add_atomic_edge(sb, b_id, e_dur)
+
     edges = []
     for ekey, e in edge_map.items():
         dur_val = e[4] if e[4] < 999999 else None
@@ -2346,6 +3303,7 @@ def _compute_isochrone_for_stops(
     roundtrip: bool = False,
     weekend: bool | str = False,
     operators: list[str] | None = None,
+    exclude_operators: set[str] | None = None,
 ) -> tuple[dict | None, str | None]:
     """
     Calcule les destinations directes orientées depuis 1 à 4 villes de départ via la table pré-calculée direct_links.
@@ -2353,6 +3311,7 @@ def _compute_isochrone_for_stops(
     le filtre 'Aller-retour direct possible' et le filtre multi-opérateurs.
     """
     op_filter = set(operators) if operators else None
+    excluded_ops = set(exclude_operators) if exclude_operators else None
     idx = _load_stop_index()
     stops_by_id = idx["stops_by_id"]
 
@@ -2418,14 +3377,20 @@ def _compute_isochrone_for_stops(
                     clean_ids,
                 ):
                     r_op = rrow["operator_id"] or "other"
+                    if excluded_ops and r_op in excluded_ops:
+                        continue
                     return_blobs_any.setdefault((rrow["origin_stop_id"], rrow["dest_stop_id"]), []).append(rrow["active_dates_blob"])
                     return_blobs_by_op[(rrow["origin_stop_id"], rrow["dest_stop_id"], r_op)] = rrow["active_dates_blob"]
-            elif roundtrip and op_filter:
-                op_ph = ",".join("?" for _ in op_filter)
-                for rrow in conn.execute(
-                    f"SELECT origin_stop_id, dest_stop_id FROM direct_links WHERE dest_stop_id IN ({ph}) AND operator_id IN ({op_ph})",
-                    [*clean_ids, *sorted(op_filter)],
-                ):
+            elif roundtrip and (op_filter or excluded_ops):
+                if op_filter:
+                    op_ph = ",".join("?" for _ in op_filter)
+                    ret_sql = f"SELECT origin_stop_id, dest_stop_id FROM direct_links WHERE dest_stop_id IN ({ph}) AND operator_id IN ({op_ph})"
+                    ret_params = [*clean_ids, *sorted(op_filter)]
+                else:
+                    ex_ph = ",".join("?" for _ in excluded_ops)  # type: ignore[arg-type]
+                    ret_sql = f"SELECT origin_stop_id, dest_stop_id FROM direct_links WHERE dest_stop_id IN ({ph}) AND operator_id NOT IN ({ex_ph})"
+                    ret_params = [*clean_ids, *sorted(excluded_ops)]  # type: ignore[arg-type]
+                for rrow in conn.execute(ret_sql, ret_params):
                     op_return_pairs.add((rrow["origin_stop_id"], rrow["dest_stop_id"]))
 
         if idx.get("has_direct_links"):
@@ -2454,6 +3419,8 @@ def _compute_isochrone_for_stops(
                     continue
 
                 op = row["operator_id"] or "other"
+                if excluded_ops and op in excluded_ops:
+                    continue
                 if roundtrip and not row["has_return"]:
                     continue
 
@@ -2483,7 +3450,7 @@ def _compute_isochrone_for_stops(
                     )
                     if not has_op_ret:
                         continue
-                elif op_filter and roundtrip and (d_id, o_id) not in op_return_pairs:
+                elif (op_filter or excluded_ops) and roundtrip and (d_id, o_id) not in op_return_pairs:
                     continue
 
                 dur = row["min_duration_min"]
@@ -2603,7 +3570,13 @@ def _compute_isochrone_for_stops(
                         op_entry["best_origin_name"] = o_name
 
         edges = _build_network_edges_from_trips(
-            conn, stops_by_id, origins_by_id, dest_map, edge_shapes=idx.get("edge_shapes")
+            conn,
+            stops_by_id,
+            origins_by_id,
+            dest_map,
+            edge_shapes=idx.get("edge_shapes"),
+            road_adj=idx.get("road_adj"),
+            road_snap=idx.get("road_snap"),
         )
 
     destinations = []
@@ -2739,6 +3712,11 @@ def api_features_meeting_point():
         return jsonify({"error": "Deux villes distinctes sont requises."}), 400
     try:
         date_str, weekday, roundtrip, weekend, operators = _parse_iso_query_args()
+        # Le mode Point de rencontre exclut les opérateurs à correspondance hub (ex. Sindbad)
+        # pour garantir uniquement des trajets 100 % directs.
+        meeting_excluded_ops = {
+            op_id for op_id, cfg in OPERATORS.items() if cfg.get("exclude_from_meeting_point")
+        }
         iso_a, err_a = _compute_isochrone_for_stops(
             [stop_a],
             date_str=date_str,
@@ -2746,6 +3724,7 @@ def api_features_meeting_point():
             roundtrip=roundtrip,
             weekend=weekend,
             operators=operators,
+            exclude_operators=meeting_excluded_ops,
         )
         iso_b, err_b = _compute_isochrone_for_stops(
             [stop_b],
@@ -2754,6 +3733,7 @@ def api_features_meeting_point():
             roundtrip=roundtrip,
             weekend=weekend,
             operators=operators,
+            exclude_operators=meeting_excluded_ops,
         )
         if err_a or err_b or iso_a is None or iso_b is None:
             err = err_a or err_b or "Ville introuvable."
@@ -2820,12 +3800,26 @@ def api_features_meeting_point():
             m["stop_id"]: {"duration_min": m["duration_b"], "sample_trip_id": m["sample_trip_b"]}
             for m in meetings if m.get("sample_trip_b")
         }
+        road_adj = idx.get("road_adj")
+        road_snap = idx.get("road_snap")
         with closing(get_db()) as conn:
             edges_a = _build_network_edges_from_trips(
-                conn, stops_by_id, {stop_a: iso_a["origin"]}, dest_entries_a, edge_shapes=edge_shapes
+                conn,
+                stops_by_id,
+                {stop_a: iso_a["origin"]},
+                dest_entries_a,
+                edge_shapes=edge_shapes,
+                road_adj=road_adj,
+                road_snap=road_snap,
             ) if dest_entries_a else []
             edges_b = _build_network_edges_from_trips(
-                conn, stops_by_id, {stop_b: iso_b["origin"]}, dest_entries_b, edge_shapes=edge_shapes
+                conn,
+                stops_by_id,
+                {stop_b: iso_b["origin"]},
+                dest_entries_b,
+                edge_shapes=edge_shapes,
+                road_adj=road_adj,
+                road_snap=road_snap,
             ) if dest_entries_b else []
 
         meeting_avail_ops = _sort_operator_ids(

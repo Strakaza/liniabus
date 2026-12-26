@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="{{ current_lang }}">
+
+<head>
+    {% include 'seo_head.html' %}
+    <link crossorigin="" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" rel="stylesheet" />
+</head>
+
+<body>
+    {% macro op_pill(op_id) -%}
+        {%- set cfg = operators_config.get(op_id, operators_config.get('default', {})) -%}
+        <span class="op-badge data-op-pill"
+              style="--pill-bg: {{ cfg.get('badge_bg', 'rgba(107,114,128,0.12)') }}; --pill-fg: {{ cfg.get('badge_text', '#4b5563') }}; --pill-dark-bg: {{ cfg.get('badge_dark_bg', 'rgba(148,163,184,0.16)') }}; --pill-dark-fg: {{ cfg.get('badge_dark_text', '#cbd5e1') }};">{{ cfg.get('name', op_id) }}</span>
+    {%- endmacro %}
+
+    <div class="about-page">
+        <nav class="about-nav">
+            <a class="nav-brand" href="{{ url_for_page('home') }}" aria-label="Liniabus">
+                <img src="{{ url_for('static', filename='linia-logo.svg') }}" alt="Liniabus" class="nav-logo" width="1028" height="388">
+            </a>
+            <div style="flex-grow: 1;"></div>
+            <button class="theme-toggle-btn nav-theme-btn" type="button" title="{{ t('theme_dark') }}" aria-label="{{ t('theme_dark') }}" aria-pressed="false">
+                <svg class="icon-moon" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                </svg>
+                <svg class="icon-sun" fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <circle cx="12" cy="12" r="5"></circle>
+                    <line x1="12" y1="1" x2="12" y2="3"></line>
+                    <line x1="12" y1="21" x2="12" y2="23"></line>
+                    <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+                    <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+                    <line x1="1" y1="12" x2="3" y2="12"></line>
+                    <line x1="21" y1="12" x2="23" y2="12"></line>
+                    <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+                    <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+                </svg>
+            </button>
+            <button class="lang-switcher-btn nav-lang-btn" type="button" title="{{ t('change_lang') }}" aria-label="{{ t('change_lang') }}">
+                <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="2" x2="22" y1="12" y2="12"></line>
+                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                </svg>
+                <span>{{ current_lang | upper }}</span>
+            </button>
+            <a class="nav-link" href="{{ url_for_page('about') }}" style="margin-left: 0;">{{ t('nav_info') }}</a>
+        </nav>
+
+        {% set s = network_stats.summary %}
+        {% set map_base = url_for_page('map') %}
+        <main class="about-content about-editorial data-editorial">
+            <header class="editorial-hero data-hero">
+                <a href="{{ url_for_page('about') }}" class="data-back-link">
+                    <span aria-hidden="true">&larr;</span>
+                    <span>{{ t('data_back_info') }}</span>
+                </a>
+                <h1>{{ t('data_page_title') }}</h1>
+                <p class="editorial-lead">{{ t('data_page_lead') }}</p>
+                {% if built_at_display or s.feed_min_date %}
+                <div class="data-freshness">
+                    {% if built_at_display %}
+                    <span>{{ t('last_gtfs_update') }} : <strong>{{ built_at_display }}</strong></span>
+                    {% endif %}
+                    {% if s.feed_min_date and s.feed_max_date %}
+                    <span class="data-dot" aria-hidden="true">&middot;</span>
+                    <span>{{ t('data_validity_window') }} : <strong>{{ s.feed_min_date }} &rarr; {{ s.feed_max_date }}</strong></span>
+                    {% endif %}
+                </div>
+                {% endif %}
+            </header>
+
+            <!-- Grands chiffres clés -->
+            <section class="data-kpi-grid" aria-label="{{ t('data_kpi_section_label') }}">
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ fmt_num(s.cities_count) }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_cities') }}</span>
+                    <span class="data-kpi-sub">{{ fmt_num(s.regions_count) }} {{ t('data_kpi_regions_sub') }}</span>
+                </article>
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ fmt_num(s.countries_count) }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_countries') }}</span>
+                    <span class="data-kpi-sub">{{ s.international_pct }}% {{ t('data_kpi_intl_sub') }}</span>
+                </article>
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ fmt_num(s.routes_count) }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_routes') }}</span>
+                    <span class="data-kpi-sub">{{ fmt_num(s.trips_count) }} {{ t('data_kpi_trips_sub') }}</span>
+                </article>
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ fmt_num(s.links_count) }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_links') }}</span>
+                    <span class="data-kpi-sub">{{ fmt_num(s.undirected_pairs_count) }} {{ t('data_kpi_pairs_sub') }}</span>
+                </article>
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ fmt_num(s.operators_count) }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_operators') }}</span>
+                    <span class="data-kpi-sub">{{ t('data_kpi_bus_only_sub') }}</span>
+                </article>
+                <article class="data-kpi-card">
+                    <span class="data-kpi-value">{{ s.avg_direct_duration_label }}</span>
+                    <span class="data-kpi-label">{{ t('data_kpi_avg_duration') }}</span>
+                    <span class="data-kpi-sub">{{ fmt_num(s.seasonal_links_count) }} {{ t('data_kpi_seasonal_sub') }}</span>
+                </article>
+            </section>
+
+            <!-- Carte globale des régions desservies & lignes du réseau -->
+            <section class="data-map-section" aria-label="{{ t('data_map_title') }}">
+                <div class="data-map-header">
+                    <div class="data-map-heading">
+                        <h2>{{ t('data_map_title') }}</h2>
+                        <span class="data-map-badge" id="dataMapRegionsCount">{{ fmt_num(s.regions_count) }} / 361 {{ t('data_map_regions_unit') }}</span>
+                    </div>
+                    <div class="data-map-layer-toggles">
+                        <button type="button" class="data-map-chip active" id="dataMapToggleRegions" aria-pressed="true">{{ t('data_map_toggle_regions') }}</button>
+                        <button type="button" class="data-map-chip active" id="dataMapToggleLines" aria-pressed="true">{{ t('data_map_toggle_lines') }}</button>
+                        <button type="button" class="data-map-chip data-map-reset-chip" id="dataMapResetBtn" title="{{ t('data_map_reset_view') }}">&#8634;</button>
+                    </div>
+                </div>
+
+                <div class="data-map-ops-bar" role="group" aria-label="{{ t('data_col_operator') }}">
+                    <button type="button" class="data-map-op-btn active" data-map-op="all" aria-pressed="true">{{ t('data_map_all_ops') }}</button>
+                    {% for op in network_stats.operators_breakdown %}
+                    <button type="button" class="data-map-op-btn" data-map-op="{{ op.id }}" aria-pressed="false"
+                            style="--pill-bg: {{ op.badge_bg }}; --pill-fg: {{ op.badge_text }}; --pill-dark-bg: {{ op.badge_dark_bg }}; --pill-dark-fg: {{ op.badge_dark_text }}; --op-dot: {{ op.color }};">
+                        <span class="data-map-op-dot" aria-hidden="true"></span>
+                        <span>{{ op.name }}</span>
+                    </button>
+                    {% endfor %}
+                </div>
+
+                <div class="data-map-frame">
+                    <div id="dataOverviewMap" class="data-overview-map" data-map-url="{{ map_base }}"></div>
+                    <div id="dataMapLoading" class="data-map-loading">{{ t('loading') }}</div>
+                </div>
+
+                <div class="data-map-footer-bar">
+                    <div class="data-map-legend">
+                        <span class="data-map-legend-item"><span class="data-map-swatch data-map-swatch-served"></span>{{ t('data_map_legend_served') }}</span>
+                        <span class="data-map-legend-item"><span class="data-map-swatch data-map-swatch-line"></span>{{ t('data_map_legend_lines') }}</span>
+                        <span class="data-map-legend-item"><span class="data-map-swatch data-map-swatch-hub"></span>{{ t('data_map_legend_hubs') }}</span>
+                    </div>
+                    <a href="{{ map_base }}" class="editorial-legal-link data-map-open-link">
+                        <span>{{ t('data_map_open_full') }}</span>
+                        <span aria-hidden="true">&rarr;</span>
+                    </a>
+                </div>
+            </section>
+
+            <!-- 01. Plus grands hubs européens -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">01</span>
+                    <h2>{{ t('data_sec_hubs_title') }}</h2>
+                    <p class="data-sec-note">{{ t('data_sec_hubs_desc') }}</p>
+                </div>
+                <div class="editorial-body">
+                    <div class="data-toggle-group" role="tablist" aria-label="{{ t('data_sec_hubs_title') }}">
+                        <button type="button" class="data-toggle-btn active" role="tab" aria-selected="true" data-switch-group="hubs" data-switch-target="hubs-direct">{{ t('data_hubs_tab_direct') }}</button>
+                        <button type="button" class="data-toggle-btn" role="tab" aria-selected="false" data-switch-group="hubs" data-switch-target="hubs-all">{{ t('data_hubs_tab_all') }}</button>
+                    </div>
+
+                    <div id="hubs-direct" class="data-rank-list" data-switch-panel="hubs">
+                        {% for hub in network_stats.top_hubs_direct %}
+                        <a class="data-rank-item" href="{{ map_base }}?stop_id={{ hub.stop_id }}">
+                            <span class="data-rank-num">{{ '%02d' | format(hub.rank) }}</span>
+                            <div class="data-rank-main">
+                                <div class="data-rank-head">
+                                    <span class="data-rank-title">{{ hub.name }}{% if hub.cc %} <span class="data-cc">{{ hub.cc }}</span>{% endif %}</span>
+                                    <span class="data-rank-metric"><strong>{{ fmt_num(hub.destinations) }}</strong> {{ t('data_unit_destinations') }}</span>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill" style="width: {{ hub.pct }}%;"></div>
+                                </div>
+                                <div class="data-rank-meta">
+                                    {% for op_id in hub.operators %}{{ op_pill(op_id) }}{% endfor %}
+                                </div>
+                            </div>
+                        </a>
+                        {% endfor %}
+                    </div>
+
+                    <div id="hubs-all" class="data-rank-list data-hidden" data-switch-panel="hubs">
+                        {% for hub in network_stats.top_hubs_all %}
+                        <a class="data-rank-item" href="{{ map_base }}?stop_id={{ hub.stop_id }}">
+                            <span class="data-rank-num">{{ '%02d' | format(hub.rank) }}</span>
+                            <div class="data-rank-main">
+                                <div class="data-rank-head">
+                                    <span class="data-rank-title">{{ hub.name }}{% if hub.cc %} <span class="data-cc">{{ hub.cc }}</span>{% endif %}</span>
+                                    <span class="data-rank-metric"><strong>{{ fmt_num(hub.destinations) }}</strong> {{ t('data_unit_destinations') }}</span>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill" style="width: {{ hub.pct }}%;"></div>
+                                </div>
+                                <div class="data-rank-meta">
+                                    {% for op_id in hub.operators %}{{ op_pill(op_id) }}{% endfor %}
+                                </div>
+                            </div>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+            </section>
+
+            <!-- 02. Plus longues lignes directes -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">02</span>
+                    <h2>{{ t('data_sec_longest_title') }}</h2>
+                    <p class="data-sec-note">{{ t('data_sec_longest_desc') }}</p>
+                </div>
+                <div class="editorial-body">
+                    <div class="data-rank-list">
+                        {% for line in network_stats.longest_lines %}
+                        <a class="data-rank-item" href="{{ map_base }}?stop_id={{ line.origin_id }}&amp;trip_id={{ line.trip_id }}">
+                            <span class="data-rank-num">{{ '%02d' | format(line.rank) }}</span>
+                            <div class="data-rank-main">
+                                <div class="data-rank-head">
+                                    <span class="data-rank-title">
+                                        {{ line.origin_name }}{% if line.origin_cc %} <span class="data-cc">{{ line.origin_cc }}</span>{% endif %}
+                                        <span class="data-arrow" aria-hidden="true">&harr;</span>
+                                        {{ line.dest_name }}{% if line.dest_cc %} <span class="data-cc">{{ line.dest_cc }}</span>{% endif %}
+                                    </span>
+                                    <span class="data-rank-metric"><strong>{{ fmt_num(line.distance_km) }} km</strong> &middot; {{ line.duration_label }}</span>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill data-bar-indigo" style="width: {{ line.pct }}%;"></div>
+                                </div>
+                                <div class="data-rank-meta">
+                                    {{ op_pill(line.operator_id) }}
+                                    {% if line.stop_count %}
+                                    <span class="data-meta-chip">{{ line.stop_count }} {{ t('data_unit_stops') }}</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </a>
+                        {% endfor %}
+                    </div>
+
+                    {% if network_stats.records %}
+                    <div class="data-records-grid">
+                        {% if network_stats.records.most_stops_line %}
+                        {% set ms = network_stats.records.most_stops_line %}
+                        <a class="data-record-card" href="{{ map_base }}?stop_id={{ ms.origin_id }}&amp;trip_id={{ ms.trip_id }}">
+                            <span class="data-record-label">{{ t('data_rec_most_stops') }}</span>
+                            <strong class="data-record-val">{{ ms.stop_count }} {{ t('data_unit_stops') }}</strong>
+                            <span class="data-record-detail">{{ ms.name }}</span>
+                        </a>
+                        {% endif %}
+                        {% if network_stats.records.max_operators_in_city %}
+                        {% set mo = network_stats.records.max_operators_in_city %}
+                        <div class="data-record-card">
+                            <span class="data-record-label">{{ t('data_rec_multi_op') }}</span>
+                            <strong class="data-record-val">{{ mo.count }} {{ t('data_unit_operators') }}</strong>
+                            <span class="data-record-detail">
+                                {% for c in mo.cities %}{{ c.name }}{% if not loop.last %}, {% endif %}{% endfor %}
+                            </span>
+                        </div>
+                        {% endif %}
+                        {% if network_stats.records.longest_hub_link %}
+                        {% set lh = network_stats.records.longest_hub_link %}
+                        <a class="data-record-card" href="{{ map_base }}?stop_id={{ lh.origin_id }}&amp;op={{ lh.operator_id }}">
+                            <span class="data-record-label">{{ t('data_rec_longest_hub') }}</span>
+                            <strong class="data-record-val">{{ fmt_num(lh.distance_km) }} km &middot; {{ lh.duration_label }}</strong>
+                            <span class="data-record-detail">{{ lh.origin_name }} &rarr; {{ lh.dest_name }}</span>
+                        </a>
+                        {% endif %}
+                    </div>
+                    {% endif %}
+                </div>
+            </section>
+
+            <!-- 03. Corridors les plus fréquents -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">03</span>
+                    <h2>{{ t('data_sec_corridors_title') }}</h2>
+                    <p class="data-sec-note">{{ t('data_sec_corridors_desc') }}</p>
+                </div>
+                <div class="editorial-body">
+                    <div class="data-toggle-group" role="tablist" aria-label="{{ t('data_sec_corridors_title') }}">
+                        <button type="button" class="data-toggle-btn active" role="tab" aria-selected="true" data-switch-group="corridors" data-switch-target="corridors-intl">{{ t('data_corr_tab_intl') }}</button>
+                        <button type="button" class="data-toggle-btn" role="tab" aria-selected="false" data-switch-group="corridors" data-switch-target="corridors-dom">{{ t('data_corr_tab_dom') }}</button>
+                    </div>
+
+                    <div id="corridors-intl" class="data-rank-list" data-switch-panel="corridors">
+                        {% for c in network_stats.busiest_intl_corridors %}
+                        <a class="data-rank-item" href="{{ map_base }}?stop_id={{ c.origin_id }}&amp;dest_id={{ c.dest_id }}">
+                            <span class="data-rank-num">{{ '%02d' | format(c.rank) }}</span>
+                            <div class="data-rank-main">
+                                <div class="data-rank-head">
+                                    <span class="data-rank-title">
+                                        {{ c.origin_name }} <span class="data-cc">{{ c.origin_cc }}</span>
+                                        <span class="data-arrow" aria-hidden="true">&harr;</span>
+                                        {{ c.dest_name }} <span class="data-cc">{{ c.dest_cc }}</span>
+                                    </span>
+                                    <span class="data-rank-metric"><strong>~{{ fmt_num(c.per_day) }}{{ t('data_unit_per_day') }}</strong> &middot; {{ c.duration_label }}</span>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill data-bar-teal" style="width: {{ c.pct }}%;"></div>
+                                </div>
+                                <div class="data-rank-meta">
+                                    {% for op_id in c.operators %}{{ op_pill(op_id) }}{% endfor %}
+                                    <span class="data-meta-chip">{{ fmt_num(c.per_week) }}{{ t('data_unit_per_week') }} &middot; {{ fmt_num(c.distance_km) }} km</span>
+                                </div>
+                            </div>
+                        </a>
+                        {% endfor %}
+                    </div>
+
+                    <div id="corridors-dom" class="data-rank-list data-hidden" data-switch-panel="corridors">
+                        {% for c in network_stats.busiest_domestic_corridors %}
+                        <a class="data-rank-item" href="{{ map_base }}?stop_id={{ c.origin_id }}&amp;dest_id={{ c.dest_id }}">
+                            <span class="data-rank-num">{{ '%02d' | format(c.rank) }}</span>
+                            <div class="data-rank-main">
+                                <div class="data-rank-head">
+                                    <span class="data-rank-title">
+                                        {{ c.origin_name }}
+                                        <span class="data-arrow" aria-hidden="true">&harr;</span>
+                                        {{ c.dest_name }}{% if c.origin_cc %} <span class="data-cc">{{ c.origin_cc }}</span>{% endif %}
+                                    </span>
+                                    <span class="data-rank-metric"><strong>~{{ fmt_num(c.per_day) }}{{ t('data_unit_per_day') }}</strong> &middot; {{ c.duration_label }}</span>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill data-bar-teal" style="width: {{ c.pct }}%;"></div>
+                                </div>
+                                <div class="data-rank-meta">
+                                    {% for op_id in c.operators %}{{ op_pill(op_id) }}{% endfor %}
+                                    <span class="data-meta-chip">{{ fmt_num(c.per_week) }}{{ t('data_unit_per_week') }} &middot; {{ fmt_num(c.distance_km) }} km</span>
+                                </div>
+                            </div>
+                        </a>
+                        {% endfor %}
+                    </div>
+                </div>
+            </section>
+
+            <!-- 04. Répartition par opérateur -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">04</span>
+                    <h2>{{ t('data_sec_operators_title') }}</h2>
+                    <p class="data-sec-note">{{ t('data_sec_operators_desc') }}</p>
+                </div>
+                <div class="editorial-body">
+                    <div class="data-table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>{{ t('data_col_operator') }}</th>
+                                    <th class="num">{{ t('data_col_cities') }}</th>
+                                    <th class="num">{{ t('data_col_routes') }}</th>
+                                    <th class="num">{{ t('data_col_links') }}</th>
+                                    <th class="num">{{ t('data_col_max_dist') }}</th>
+                                    <th class="num">{{ t('data_col_avg_dur') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for op in network_stats.operators_breakdown %}
+                                <tr>
+                                    <td>
+                                        <a href="{{ map_base }}?op={{ op.id }}" class="data-op-link" title="{{ op.name }}">
+                                            {{ op_pill(op.id) }}
+                                        </a>
+                                        {% if op.hub_transfer_note %}
+                                        <span class="data-op-asterisk" title="{{ t('data_hub_transfer_footnote') }}">*</span>
+                                        {% endif %}
+                                    </td>
+                                    <td class="num"><strong>{{ fmt_num(op.cities_count) }}</strong></td>
+                                    <td class="num">{{ fmt_num(op.routes_count) }}</td>
+                                    <td class="num">{{ fmt_num(op.links_count) }}</td>
+                                    <td class="num">{{ fmt_num(op.max_distance_km) }} km</td>
+                                    <td class="num">{{ op.avg_duration_label }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="data-footnote">* {{ t('data_hub_transfer_footnote') }}</p>
+                </div>
+            </section>
+
+            <!-- 05. Durées de trajet & couverture par pays -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">05</span>
+                    <h2>{{ t('data_sec_geo_title') }}</h2>
+                    <p class="data-sec-note">{{ t('data_sec_geo_desc') }}</p>
+                </div>
+                <div class="editorial-body">
+                    <div class="data-subblock">
+                        <h3 class="data-subheading">{{ t('data_duration_dist_title') }}</h3>
+                        <div class="data-stacked-bar" role="img" aria-label="{{ t('data_duration_dist_title') }}">
+                            {% for b in network_stats.duration_buckets %}
+                            <div class="data-stacked-seg" style="width: {{ b.pct }}%; background: {{ b.color }};" title="{{ b.label }} : {{ b.pct }}% ({{ fmt_num(b.count) }})"></div>
+                            {% endfor %}
+                        </div>
+                        <div class="data-duration-legend">
+                            {% for b in network_stats.duration_buckets %}
+                            <div class="data-dur-item">
+                                <span class="data-dur-dot" style="background: {{ b.color }};"></span>
+                                <span class="data-dur-label">{{ b.label }}</span>
+                                <strong class="data-dur-pct">{{ b.pct }}%</strong>
+                                <span class="data-dur-cnt">({{ fmt_num(b.count) }})</span>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="data-subblock">
+                        <h3 class="data-subheading">{{ t('data_top_countries_title') }}</h3>
+                        <div class="data-countries-grid">
+                            {% for item in network_stats.top_countries %}
+                            <div class="data-country-row">
+                                <div class="data-country-head">
+                                    <span class="data-country-name">{{ country_names.get(item.cc, item.cc) }} <span class="data-cc">{{ item.cc }}</span></span>
+                                    <strong class="data-country-val">{{ fmt_num(item.cities_count) }}</strong>
+                                </div>
+                                <div class="data-bar-track">
+                                    <div class="data-bar-fill" style="width: {{ item.pct }}%;"></div>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 06. Open Data & exploration -->
+            <section class="editorial-row">
+                <div class="editorial-label">
+                    <span class="editorial-index">06</span>
+                    <h2>{{ t('data_sec_opendata_title') }}</h2>
+                </div>
+                <div class="editorial-body">
+                    <p>{{ t('data_sec_opendata_desc') }}</p>
+                    <div class="data-cta-row">
+                        <a class="linia-btn-premium editorial-download-link" download="" href="{{ url_for('download_unified_gtfs') }}">
+                            <svg fill="none" height="16" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="16" aria-hidden="true">
+                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                <polyline points="7 10 12 15 17 10"></polyline>
+                                <line x1="12" x2="12" y1="15" y2="3"></line>
+                            </svg>
+                            <span>{{ t('download_gtfs') }}</span>
+                        </a>
+                        <a class="data-secondary-btn" href="{{ url_for('api_network_stats') }}" target="_blank" rel="noopener noreferrer">
+                            <span>{{ t('data_api_json_btn') }}</span>
+                            <span aria-hidden="true">&nearr;</span>
+                        </a>
+                        <a class="data-secondary-btn" href="{{ map_base }}">
+                            <span>{{ t('nav_map') }}</span>
+                            <span aria-hidden="true">&rarr;</span>
+                        </a>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <footer class="linia-footer about-footer">
+            <div class="footer-signature-container">
+                <span class="signature-text">{{ t('footer_signature') }}</span>
+                <div class="color-bar-signature"></div>
+            </div>
+        </footer>
+
+        <nav class="bottom-nav">
+            <a class="bottom-nav-item" href="{{ url_for_page('home') }}">
+                <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24">
+                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                    <polyline points="9 22 9 12 15 12 15 22"></polyline>
+                </svg>
+                <span>{{ t('nav_home') }}</span>
+            </a>
+            <a class="bottom-nav-item" href="{{ map_base }}">
+                <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24" aria-hidden="true">
+                    <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+                    <line x1="8" y1="2" x2="8" y2="18"></line>
+                    <line x1="16" y1="6" x2="16" y2="22"></line>
+                </svg>
+                <span>{{ t('nav_map') }}</span>
+            </a>
+            <a class="bottom-nav-item active" href="{{ url_for_page('about') }}">
+                <svg fill="none" height="24" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="24">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" x2="12" y1="16" y2="12"></line>
+                    <line x1="12" x2="12.01" y1="8" y2="8"></line>
+                </svg>
+                <span>{{ t('nav_info') }}</span>
+            </a>
+        </nav>
+    </div>
+
+    <script crossorigin="" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+        src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="{{ url_for('static', filename='data-map.js') }}?v=1" defer></script>
+    <script>
+        (function () {
+            document.querySelectorAll('[data-switch-group]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var group = btn.getAttribute('data-switch-group');
+                    var target = btn.getAttribute('data-switch-target');
+                    document.querySelectorAll('[data-switch-group="' + group + '"]').forEach(function (b) {
+                        var isActive = b === btn;
+                        b.classList.toggle('active', isActive);
+                        b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                    });
+                    document.querySelectorAll('[data-switch-panel="' + group + '"]').forEach(function (panel) {
+                        panel.classList.toggle('data-hidden', panel.id !== target);
+                    });
+                });
+            });
+        })();
+    </script>
+</body>
+
+</html>
