@@ -16,6 +16,7 @@ env/
 # Données GTFS générées / locales (reconstruites au build Docker via build_gtfs.py)
 output_gtfs/
 static/downloads/
+logs_export/
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal

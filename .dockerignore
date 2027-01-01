@@ -22,6 +22,8 @@ Dockerfile
 # Generated data & local archives (rebuilt during docker build)
 output_gtfs/
 static/downloads/
+logs_export/
+scripts/
 *.sqlite
 *.zip
 

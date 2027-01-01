@@ -1,0 +1,51 @@
+name: Export quotidien des logs Koyeb
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "Nombre d'heures de logs à exporter (max 24 sur plan Starter)"
+        required: false
+        default: '24.5'
+
+concurrency:
+  group: koyeb-export-logs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  export-logs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Configurer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Exporter les logs Koyeb et générer le rapport
+        id: export
+        env:
+          KOYEB_API_TOKEN: ${{ secrets.KOYEB_API_TOKEN }}
+          KOYEB_SERVICE: ${{ vars.KOYEB_SERVICE || 'liniabus/liniabus' }}
+        run: |
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          python3 scripts/export_koyeb_logs.py \
+            --hours "${{ inputs.hours || '24.5' }}" \
+            --output-dir logs_export \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Archiver les logs et rapports (Artifact 90 jours)
+        uses: actions/upload-artifact@v4
+        with:
+          name: liniabus-logs-${{ steps.export.outputs.date }}
+          path: logs_export/
+          retention-days: 90
+          if-no-files-found: error

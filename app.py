@@ -160,16 +160,74 @@ BAD_BOTS = (
     "petalbot", "rogerbot", "blexbot", "megaindex",
     "yandex", "barkrowler", "serpstatbot", "backlinksextendedbot",
     "serankingbacklinksbot",
+    "lightspeed", "vadum-scanner", "research-script",
+    "sqlmap", "nikto", "nmap", "masscan", "zgrab",
+    "wpscan", "nuclei", "dirbuster", "gobuster", "feroxbuster", "ffuf",
 )
 
 BOT_KEYWORDS = (
     "bot", "spider", "crawl", "google", "bing", "yandex", "slurp", "ahrefs", "petalbot", "duckduckgo",
-    "headless", "puppeteer", "playwright", "selenium",
+    "headless", "puppeteer", "playwright", "selenium", "phantomjs",
+    "lightspeed", "dataprovider", "vadum", "atevesearch", "research-script",
+    "prefetch proxy", "com.apple.webkit.networking",
+    "scanner", "scraper", "scrapy", "censys", "shodan",
+    "python-requests", "python-urllib", "aiohttp", "httpx",
+    "curl/", "wget/", "go-http-client", "httpclient", "libwww", "okhttp", "axios/", "node-fetch",
+    "uptime", "pingdom", "statuscake", "check_http",
+)
+
+PROBE_PATH_PREFIXES = (
+    "/.env", "/.git", "/.svn", "/.hg", "/.aws", "/.ssh", "/.docker",
+    "/.npmrc", "/.pypirc", "/.netrc", "/.vite/", "/.htaccess", "/.htpasswd", "/.ds_store",
+    "/wp-json", "/wp-content", "/wp-admin", "/wp-login", "/wp-includes", "/wordpress",
+    "/xmlrpc.php", "/phpmyadmin", "/pma", "/cgi-bin",
+    "/actuator", "/server-status", "/phpinfo", "/terraform.",
+)
+
+PROBE_EXACT_PATHS = frozenset({
+    "/firebase-adminsdk.json", "/firebase-key.json", "/firebase-config.json",
+    "/gcp-credentials.json", "/service-account.json", "/application_default_credentials.json",
+    "/credentials.json", "/key.json", "/keyfile.json",
+    "/docker-compose.yml", "/docker-compose.yaml", "/docker-compose.override.yml",
+    "/serverless.yml", "/serverless.yaml",
+    "/config.json", "/config.js", "/runtime-config.js", "/env.js",
+    "/asset-manifest.json", "/openapi.json", "/swagger.json",
+    "/api/config", "/api/config.json", "/api/config.js", "/api/public-config",
+    "/api/appsettings.json", "/api/runtime-config.json",
+    "/api/env", "/api/env.js", "/api/.env",
+    "/api/swagger.json", "/api/openapi.json", "/api/graphql", "/graphql",
+})
+
+PROBE_PATH_SUFFIXES = (
+    ".php", ".asp", ".aspx", ".jsp", ".cgi",
+    ".env", ".bak", ".sql", ".tfstate", ".tfvars", ".pem", ".key",
+)
+
+LOG_IGNORED_PREFIXES = (
+    "/static/", "/.well-known/", "/apple-touch-icon",
 )
 
 
-def _is_bot_request() -> bool:
-    ua = request.headers.get("User-Agent", "").lower()
+def _is_probe_path(path: str) -> bool:
+    p = (path or "").strip().lower()
+    if not p or p.startswith("/static/"):
+        return False
+    if p in PROBE_EXACT_PATHS:
+        return True
+    if any(p.startswith(pref) for pref in PROBE_PATH_PREFIXES):
+        return True
+    if "/.env" in p or "/.git/" in p or "/.svn/" in p or "/.hg/" in p:
+        return True
+    if any(p.endswith(suf) for suf in PROBE_PATH_SUFFIXES):
+        return True
+    return False
+
+
+def _is_bot_request(user_agent: str | None = None) -> bool:
+    raw_ua = request.headers.get("User-Agent", "") if user_agent is None else user_agent
+    ua = (raw_ua or "").strip().lower()
+    if not ua or ua == "inconnu":
+        return True
     return any(k in ua for k in BOT_KEYWORDS)
 
 SPECIAL_CHAR_MAP = str.maketrans({
@@ -222,6 +280,8 @@ def handle_redirection():
 
 @app.before_request
 def block_bad_bots():
+    if _is_probe_path(request.path):
+        abort(403)
     user_agent = request.headers.get("User-Agent", "").lower()
     if any(bot in user_agent for bot in BAD_BOTS):
         abort(403)
@@ -229,16 +289,20 @@ def block_bad_bots():
 
 @app.before_request
 def log_request_info():
-    if request.method == "HEAD" or request.path.startswith("/static/"):
+    if (
+        request.method == "HEAD"
+        or request.path == "/favicon.ico"
+        or any(request.path.startswith(pref) for pref in LOG_IGNORED_PREFIXES)
+    ):
         return
 
     referer = _sanitize_log(request.referrer or "Direct / Inconnu")
     if "liniabus.eu" in referer:
         referer = "Navigation interne"
 
-    user_agent = _sanitize_log(request.headers.get("User-Agent", "Inconnu"))
-    ua_lower = user_agent.lower()
-    is_bot = any(keyword in ua_lower for keyword in BOT_KEYWORDS)
+    raw_ua = request.headers.get("User-Agent", "")
+    user_agent = _sanitize_log(raw_ua or "Inconnu")
+    is_bot = _is_bot_request(raw_ua)
     visitor_tag = "[🤖 BOT]" if is_bot else "[👤 USER]"
 
     search_query = _sanitize_log(request.args.get("query") or request.args.get("q") or "")
@@ -2621,8 +2685,7 @@ def route_a_to_b_page(slug_a: str, slug_b: str, lang_code: str | None = None):
 @app.route("/")
 def index():
     # Respecte le choix explicite de l'utilisateur (cookie linia_lang) et ne redirige jamais les bots SEO
-    user_agent = request.headers.get("User-Agent", "").lower()
-    is_bot = any(k in user_agent for k in BOT_KEYWORDS)
+    is_bot = _is_bot_request()
     preferred_cookie = request.cookies.get("linia_lang", "").lower()
 
     if not is_bot and not preferred_cookie:
