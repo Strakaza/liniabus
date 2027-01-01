@@ -296,20 +296,24 @@ def log_request_info():
     ):
         return
 
+    raw_ua = request.headers.get("User-Agent", "")
+    is_bot = _is_bot_request(raw_ua)
+    if is_bot and not app.logger.isEnabledFor(logging.DEBUG):
+        return
+
     referer = _sanitize_log(request.referrer or "Direct / Inconnu")
     if "liniabus.eu" in referer:
         referer = "Navigation interne"
 
-    raw_ua = request.headers.get("User-Agent", "")
     user_agent = _sanitize_log(raw_ua or "Inconnu")
-    is_bot = _is_bot_request(raw_ua)
     visitor_tag = "[🤖 BOT]" if is_bot else "[👤 USER]"
 
     search_query = _sanitize_log(request.args.get("query") or request.args.get("q") or "")
     query_log = f" | Query: '{search_query}'" if search_query else ""
     safe_path = _sanitize_log(request.path)
 
-    app.logger.info(f"{visitor_tag} [{request.method}] {safe_path}{query_log} | Prov: {referer} | UA: {user_agent}")
+    log_fn = app.logger.debug if is_bot else app.logger.info
+    log_fn(f"{visitor_tag} [{request.method}] {safe_path}{query_log} | Prov: {referer} | UA: {user_agent}")
 
 
 def normalize_search_text(text: str) -> str:

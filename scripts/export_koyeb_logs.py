@@ -365,7 +365,7 @@ def analyze_logs(raw_lines: list[str]) -> dict:
             continue
         ts_str, _, level, _, msg = m.groups()
         ts = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
-        if level != "INFO":
+        if level not in ("INFO", "DEBUG"):
             errors.append({"ts": ts_str, "level": level, "msg": msg[:200]})
         om = OUTBOUND_RE.search(msg)
         if om:
