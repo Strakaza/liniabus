@@ -42,7 +42,32 @@ jobs:
             --output-dir logs_export \
             --summary-file "$GITHUB_STEP_SUMMARY"
 
-      - name: Archiver les logs et rapports (Artifact 90 jours)
+      - name: Cloner le dépôt privé d'archives (liniabus-logs)
+        uses: actions/checkout@v4
+        with:
+          repository: Strakaza/liniabus-logs
+          ssh-key: ${{ secrets.LOGS_REPO_DEPLOY_KEY }}
+          path: logs-repo
+          fetch-depth: 1
+
+      - name: Archiver les logs et rapports dans Strakaza/liniabus-logs
+        run: |
+          mkdir -p logs-repo/logs logs-repo/reports
+          cp -f logs_export/liniabus_logs_*.txt.gz logs-repo/logs/
+          cp -f logs_export/report_*.json logs-repo/reports/
+          cp -f logs_export/report_*.md logs-repo/reports/
+          cd logs-repo
+          git config user.name "liniabus-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add logs/ reports/
+          if git diff --cached --quiet; then
+            echo "Aucun changement à commiter."
+          else
+            git commit -m "Archive logs ${{ steps.export.outputs.date }}"
+            git push origin main
+          fi
+
+      - name: Archiver aussi en Artifact GitHub (90 jours)
         uses: actions/upload-artifact@v4
         with:
           name: liniabus-logs-${{ steps.export.outputs.date }}
