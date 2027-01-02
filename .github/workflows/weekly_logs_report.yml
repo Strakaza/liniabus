@@ -1,0 +1,60 @@
+name: Bilan hebdomadaire des logs (cloud)
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Nombre de jours de rapports quotidiens à agréger"
+        required: false
+        default: '7'
+
+concurrency:
+  group: koyeb-weekly-report
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  weekly-report:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt principal
+        uses: actions/checkout@v4
+
+      - name: Configurer Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cloner le dépôt privé d'archives (liniabus-logs)
+        uses: actions/checkout@v4
+        with:
+          repository: Strakaza/liniabus-logs
+          ssh-key: ${{ secrets.LOGS_REPO_DEPLOY_KEY }}
+          path: logs-repo
+          fetch-depth: 1
+
+      - name: Générer le bilan hebdomadaire
+        id: weekly
+        run: |
+          python3 scripts/generate_weekly_report.py \
+            --logs-repo logs-repo \
+            --days "${{ inputs.days || '7' }}" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Publier le bilan dans Strakaza/liniabus-logs
+        run: |
+          cd logs-repo
+          git config user.name "liniabus-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add weekly/
+          if git diff --cached --quiet; then
+            echo "Aucun changement à commiter."
+          else
+            git commit -m "Bilan hebdomadaire automatique ($(date -u +%Y-%m-%d))"
+            git push origin main
+          fi

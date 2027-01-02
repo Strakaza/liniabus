@@ -431,12 +431,23 @@ def analyze_logs(raw_lines: list[str]) -> dict:
         ua_global[e["ua"]].append(e)
 
     nojs_scraper_uas: set[str] = set()
+    bus_count_by_device: Counter[str] = Counter()
+    bus_langs_by_device: dict[str, set[str]] = defaultdict(set)
     for ua, evs in ua_global.items():
         has_api = any(x["path"].startswith("/api/") for x in evs)
         has_ext = any(x["prov"] not in ("Direct / Inconnu", "Navigation interne") for x in evs)
         langs = {x["lang"] for x in evs if x["lang"]}
         if not has_api and not has_ext and len(evs) >= 3 and len(langs) >= 3:
             nojs_scraper_uas.add(ua)
+        dev = _short_device(ua)
+        for x in evs:
+            if x["kind"] == "bus_route" and x["prov"] == "Direct / Inconnu":
+                bus_count_by_device[dev] += 1
+                if x["lang"]:
+                    bus_langs_by_device[dev].add(x["lang"])
+    headless_bus_devices = {
+        dev for dev, cnt in bus_count_by_device.items() if cnt >= 3 and len(bus_langs_by_device[dev]) >= 3
+    }
 
     # 3. Découper par sessions (gap > 10 min par UA) et classer chaque session
     human_active_sessions: list[dict] = []
@@ -459,7 +470,7 @@ def analyze_logs(raw_lines: list[str]) -> dict:
             dur = (s[-1]["ts"] - s[0]["ts"]).total_seconds()
             paths = [x["path"] for x in s]
             ext_provs = [x["prov"] for x in s if x["prov"] not in ("Direct / Inconnu", "Navigation interne")]
-            searches = [x["query"] for x in s if x["kind"] == "api:/api/search_stops"]
+            searches = [x["query"] for x in s if x["kind"] == "api:/api/search_stops" and x["query"].strip()]
             bus_pages = [x for x in s if x["kind"] == "bus_route"]
             has_robots_or_sitemap = any(x["path"] in ("/robots.txt", "/sitemap.xml", "/llms.txt", "/ads.txt") for x in s)
             has_template_query = any(x["query"] == "{search_term_string}" for x in s)
@@ -508,7 +519,7 @@ def analyze_logs(raw_lines: list[str]) -> dict:
             )
 
             if is_active:
-                # Exclure les sessions automatiques sans recherche qui ne font que charger une page /bus/ unique sans aucun autre clic (cas Chrome/145)
+                # Exclure les sessions automatiques sans recherche qui ne font que charger une page /bus/ unique sans aucun autre clic
                 if (
                     not ext_provs
                     and not searches
@@ -517,7 +528,10 @@ def analyze_logs(raw_lines: list[str]) -> dict:
                     and len(bus_pages) >= 1
                     and len(cities) <= 1
                     and len(trips) <= 1
-                    and all(x["prov"] == "Direct / Inconnu" for x in s)
+                    and (
+                        all(x["prov"] == "Direct / Inconnu" for x in s)
+                        or (s[0]["prov"] == "Direct / Inconnu" and _short_device(ua) in headless_bus_devices)
+                    )
                 ):
                     classified_counts["headless_crawlers"] += len(s)
                     continue
